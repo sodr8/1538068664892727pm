@@ -112,14 +112,17 @@ input[type="range"].md-slider::-webkit-slider-thumb {
   border-radius: 9999px;
   background: var(--md-on-surface);
   margin-top: -4px;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
-  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+  opacity: 0;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+  transition: opacity 120ms ease, transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
 }
 
 input[type="range"].md-slider:hover::-webkit-slider-thumb,
+input[type="range"].md-slider:focus-visible::-webkit-slider-thumb,
 input[type="range"].md-slider:active::-webkit-slider-thumb {
-  background: var(--md-primary-text);
-  transform: scale(1.2);
+  opacity: 1;
+  background: #ffffff;
+  transform: scale(1.1);
 }
 
 @media (prefers-reduced-motion: reduce) {

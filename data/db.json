@@ -19,8 +19,8 @@
       "playHistory": [
         {
           "songId": "s-1",
-          "playedAt": "2026-12-08T14:10:06.840Z",
-          "count": 9
+          "playedAt": "2026-12-08T16:53:19.028Z",
+          "count": 11
         },
         {
           "songId": "s-3",
@@ -188,7 +188,7 @@
       "bitDepth": 16,
       "lyrics": "[00:01.00]Spätes Licht fällt schräg auf grauen Stein\n[00:05.50]Alle Stimmen werden still im Hof\n[00:10.00]Nur ein leiser Ton bleibt in der Luft\n[00:15.00]Und trägt den Abend bis zum Morgen fort\n[00:19.50]Alles atmet ruhig und klar",
       "explicit": false,
-      "playCount": 45,
+      "playCount": 47,
       "uploadedBy": "u-admin",
       "createdAt": "2026-11-01T10:00:00Z"
     },

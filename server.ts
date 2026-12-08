@@ -2,7 +2,6 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
-import { createServer as createViteServer } from 'vite';
 import type { Album, BootstrapPayload, Collection, Song, SongRequest, SongRequestStatus, User, UserRole, UserStatus } from './src/types';
 import { computeTasteProfile, generatePersonalizedPlaylists } from './src/utils/recommendations';
 import { detectAudioFormat, parseAudioFileBytes } from './src/utils/audioMetadata';
@@ -10,8 +9,8 @@ import { sortSongRequests } from './src/utils/songRequests';
 import { ensureSynthesizedTrack } from './src/server/audioSynth';
 import { createInitialDatabaseState, SEED_AUDIO_SPECS, type DatabaseState } from './src/server/seedData';
 
-const PORT = 3000;
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const PORT = Number.parseInt(process.env.PORT || '3000', 10) || 3000;
+const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const DB_PATH = path.join(DATA_DIR, 'db.json');
 
@@ -176,8 +175,41 @@ const upload = multer({
   },
 });
 
+function resolveTrustProxy(rawValue: string | undefined): boolean | number | string {
+  if (!rawValue || rawValue.trim() === '') return 1;
+  const trimmed = rawValue.trim().toLowerCase();
+  if (trimmed === 'true') return true;
+  if (trimmed === 'false') return false;
+  const asNum = Number.parseInt(trimmed, 10);
+  if (!Number.isNaN(asNum) && String(asNum) === trimmed) return asNum;
+  return rawValue.trim();
+}
+
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', resolveTrustProxy(process.env.TRUST_PROXY));
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    if (req.secure) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    const corsOrigin = process.env.CORS_ORIGIN?.trim();
+    if (corsOrigin && req.headers.origin === corsOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', corsOrigin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '5mb' }));
 
   // Serve uploaded & synthesized audio/cover assets with canonical FLAC MIME type & byte-range streaming
@@ -204,7 +236,14 @@ async function startServer() {
   );
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'pizzaschleppa-music' });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      service: 'pizzaschleppa-music',
+      uptimeSec: Math.round(process.uptime()),
+      songs: db.songs.length,
+      albums: db.albums.length,
+    });
   });
 
   app.get('/api/bootstrap', (req, res) => {
@@ -847,8 +886,13 @@ async function startServer() {
     }
   );
 
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API-Endpunkt nicht gefunden.' });
+  });
+
   // Vite dev middleware or production static assets
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -856,15 +900,43 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    app.use(
+      '/assets',
+      express.static(path.join(distPath, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(distPath, {
+        maxAge: '1d',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`pizzaschleppa Music server listening on http://localhost:${PORT}`);
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`pizzaschleppa Music server listening on http://0.0.0.0:${PORT}`);
   });
+
+  const shutdown = (signal: string) => {
+    console.log(`Received ${signal}, shutting down gracefully...`);
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10000).unref();
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer();

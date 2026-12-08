@@ -9,6 +9,7 @@ import {
   Inbox,
   Lock,
   Play,
+  Shuffle,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -26,6 +27,7 @@ const REQUEST_STATUS_ICON: Record<SongRequestStatus, React.ComponentType<{ class
 };
 
 interface CollectionsViewProps {
+  userName?: string;
   collections: Collection[];
   songs: Song[];
   albums: Album[];
@@ -39,6 +41,7 @@ interface CollectionsViewProps {
   onSelectCollection: (collectionId: string | null) => void;
   onSelectFavoritesView: (open: boolean) => void;
   onPlaySong: (song: Song, queue?: Song[]) => void;
+  onShufflePlay?: (songs: Song[]) => void;
   onToggleFavorite: (song: Song) => void;
   onAddToCollection: (song: Song) => void;
   onCreateCollection: (name: string, description: string) => Promise<void>;
@@ -50,6 +53,7 @@ interface CollectionsViewProps {
 }
 
 export const CollectionsView: React.FC<CollectionsViewProps> = ({
+  userName = 'Ryan Luntzen',
   collections,
   songs,
   albums,
@@ -63,6 +67,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
   onSelectCollection,
   onSelectFavoritesView,
   onPlaySong,
+  onShufflePlay,
   onToggleFavorite,
   onAddToCollection,
   onCreateCollection,
@@ -114,8 +119,9 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
   // Spotify "Lieblingssongs" Dedicated Detail View
   if (showFavoritesView) {
     const totalSec = favoriteSongs.reduce((sum, s) => sum + s.durationSec, 0);
+    const ownerInitial = userName.trim().charAt(0).toUpperCase() || 'R';
     return (
-      <div className="-mx-4 sm:-mx-6 -mt-4 sm:-mt-6">
+      <div className="-mx-4 sm:-mx-6">
         <section
           className="px-4 sm:px-8 pt-5 pb-8 space-y-6"
           style={{
@@ -141,9 +147,17 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
               <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-[var(--md-on-surface)] [text-wrap:balance]">
                 Lieblingssongs
               </h1>
-              <p className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)]">
-                {favoriteSongs.length} Titel · {formatTotalRuntime(totalSec)}
-              </p>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--md-on-surface-variant)]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--md-on-surface)]">
+                  <span className="w-5 h-5 rounded-full bg-[var(--md-primary)] text-white inline-flex items-center justify-center text-[10px] font-bold">
+                    {ownerInitial}
+                  </span>
+                  <span>{userName}</span>
+                </span>
+                <span className="font-mono-tabular">
+                  · {favoriteSongs.length} Titel · {formatTotalRuntime(totalSec)}
+                </span>
+              </div>
             </div>
           </div>
         </section>
@@ -159,6 +173,17 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
             >
               <Play className="w-6 h-6 fill-current ml-0.5" />
             </button>
+            {onShufflePlay && (
+              <button
+                type="button"
+                disabled={favoriteSongs.length === 0}
+                onClick={() => onShufflePlay(favoriteSongs)}
+                aria-label="Lieblingssongs zufällig abspielen"
+                className="w-11 h-11 flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] hover:scale-105 transition-all disabled:opacity-40"
+              >
+                <Shuffle className="w-6 h-6" />
+              </button>
+            )}
           </div>
 
           {favoriteSongs.length === 0 ? (
@@ -167,7 +192,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
             </div>
           ) : (
             <div>
-              <div className="hidden md:grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_auto] items-center gap-3 px-4 pb-2 mb-1 border-b border-[var(--md-outline)] text-xs font-medium text-[var(--md-on-surface-variant)]">
+              <div className="hidden md:grid grid-cols-[minmax(0,2.4fr)_minmax(0,0.9fr)_auto] items-center gap-3 px-4 pb-2 mb-1 border-b border-[var(--md-outline)] dark:border-white/[0.08] text-xs font-medium text-[var(--md-on-surface-variant)]">
                 <span># &nbsp;&nbsp; Titel</span>
                 <span>Album</span>
                 <span className="pr-2 inline-flex items-center justify-end gap-1">
@@ -206,9 +231,10 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
       .filter((s): s is Song => Boolean(s));
     const totalSec = colSongs.reduce((sum, s) => sum + s.durationSec, 0);
     const firstCover = colSongs[0] ? colSongs[0].coverUrl || albumById.get(colSongs[0].albumId)?.coverUrl : undefined;
+    const ownerInitial = userName.trim().charAt(0).toUpperCase() || 'R';
 
     return (
-      <div className="-mx-4 sm:-mx-6 -mt-4 sm:-mt-6">
+      <div className="-mx-4 sm:-mx-6">
         <section
           className="px-4 sm:px-8 pt-5 pb-8 space-y-6"
           style={{
@@ -226,7 +252,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
           </button>
 
           <div className="flex flex-col md:flex-row md:items-end gap-6">
-            <div className="w-[180px] sm:w-[210px] shrink-0">
+            <div className="w-[180px] sm:w-[210px] shrink-0 shadow-[0_12px_32px_rgba(0,0,0,0.45)] rounded-lg overflow-hidden">
               <ArtworkCover
                 src={firstCover}
                 alt={activeCollection.name}
@@ -247,9 +273,17 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                   {activeCollection.description}
                 </p>
               )}
-              <p className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)]">
-                {colSongs.length} Titel · {formatTotalRuntime(totalSec)}
-              </p>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--md-on-surface-variant)]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--md-on-surface)]">
+                  <span className="w-5 h-5 rounded-full bg-[var(--md-primary)] text-white inline-flex items-center justify-center text-[10px] font-bold">
+                    {ownerInitial}
+                  </span>
+                  <span>{userName}</span>
+                </span>
+                <span className="font-mono-tabular">
+                  · {colSongs.length} Titel · {formatTotalRuntime(totalSec)}
+                </span>
+              </div>
             </div>
           </div>
         </section>
@@ -265,13 +299,24 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
             >
               <Play className="w-6 h-6 fill-current ml-0.5" />
             </button>
+            {onShufflePlay && (
+              <button
+                type="button"
+                disabled={colSongs.length === 0}
+                onClick={() => onShufflePlay(colSongs)}
+                aria-label="Playlist zufällig abspielen"
+                className="w-11 h-11 flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] hover:scale-105 transition-all disabled:opacity-40"
+              >
+                <Shuffle className="w-6 h-6" />
+              </button>
+            )}
             <button
               type="button"
               onClick={async () => {
                 await onDeleteCollection(activeCollection.id);
                 onSelectCollection(null);
               }}
-              className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-full bg-[var(--md-surface-container)] text-red-600 dark:text-red-400 text-xs font-medium hover:bg-red-500/10 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-full bg-[var(--md-surface-container)] text-red-600 dark:text-red-400 text-xs font-medium hover:bg-red-500/10 whitespace-nowrap shrink-0 ml-auto"
             >
               <Trash2 className="w-4 h-4" />
               <span>Playlist löschen</span>
@@ -284,7 +329,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
             </div>
           ) : (
             <div>
-              <div className="hidden md:grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_auto] items-center gap-3 px-4 pb-2 mb-1 border-b border-[var(--md-outline)] text-xs font-medium text-[var(--md-on-surface-variant)]">
+              <div className="hidden md:grid grid-cols-[minmax(0,2.4fr)_minmax(0,0.9fr)_auto] items-center gap-3 px-4 pb-2 mb-1 border-b border-[var(--md-outline)] dark:border-white/[0.08] text-xs font-medium text-[var(--md-on-surface-variant)]">
                 <span># &nbsp;&nbsp; Titel</span>
                 <span>Album</span>
                 <span className="pr-2 inline-flex items-center justify-end gap-1">
@@ -317,7 +362,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
   }
 
   return (
-    <div className="space-y-9">
+    <div className="space-y-9 pt-4 sm:pt-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1">
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[var(--md-on-surface)]">

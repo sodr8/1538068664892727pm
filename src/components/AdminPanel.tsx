@@ -549,7 +549,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pt-4 sm:pt-6">
       {/* Admin Workspace Header + Breadcrumb */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-[var(--md-outline)]">
         <div className="space-y-1">

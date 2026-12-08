@@ -42,22 +42,38 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     <div
       className={`group grid grid-cols-[1fr_auto] ${
         compact ? '' : 'md:grid-cols-[minmax(0,2.4fr)_minmax(0,0.9fr)_auto]'
-      } items-center gap-3 px-2 sm:px-3 py-1.5 rounded-md transition-colors duration-150 ${
+      } items-center gap-3 px-2 sm:px-3 py-1.5 rounded-[4px] transition-colors duration-100 ${
         isCurrent
-          ? 'bg-[var(--md-surface-container)]'
-          : 'hover:bg-[var(--md-surface-container-low)]'
+          ? 'bg-black/5 dark:bg-white/[0.12]'
+          : 'hover:bg-black/5 dark:hover:bg-white/[0.08]'
       }`}
     >
-      {/* Left: Index + Artwork Play Trigger + Title & Artist */}
+      {/* Left: Index (swaps to Play/Pause on hover like Spotify Web) + Artwork + Title & Artist */}
       <div className="flex items-center gap-3 min-w-0">
         {!compact && typeof index === 'number' && (
-          <span
-            className={`hidden sm:inline-block w-6 text-right font-mono-tabular text-xs shrink-0 ${
-              isCurrent ? 'text-[var(--md-primary-text)] font-semibold' : 'text-[var(--md-on-surface-variant)]'
-            }`}
+          <button
+            type="button"
+            onClick={() => onPlayToggle(song)}
+            aria-label={
+              isCurrent && isPlaying ? `Pausieren: ${song.title}` : `Abspielen: ${song.title}`
+            }
+            className="hidden sm:flex w-7 h-7 items-center justify-center shrink-0 text-xs font-mono-tabular focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] rounded"
           >
-            {index + 1}
-          </span>
+            <span
+              className={`group-hover:hidden ${
+                isCurrent ? 'text-[var(--md-primary-text)] font-bold' : 'text-[var(--md-on-surface-variant)]'
+              }`}
+            >
+              {isCurrent && isPlaying ? '▶' : index + 1}
+            </span>
+            <span className="hidden group-hover:flex items-center justify-center text-[var(--md-on-surface)]">
+              {isCurrent && isPlaying ? (
+                <Pause className="w-3.5 h-3.5 fill-current" />
+              ) : (
+                <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+              )}
+            </span>
+          </button>
         )}
 
         <button
@@ -66,7 +82,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           aria-label={
             isCurrent && isPlaying ? `Pausieren: ${song.title}` : `Abspielen: ${song.title}`
           }
-          className="relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] active:scale-95 transition-transform"
+          className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-[4px] shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] active:scale-95 transition-transform"
         >
           <ArtworkCover
             src={coverSrc}
@@ -76,8 +92,8 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             size="xs"
           />
           <span
-            className={`absolute inset-0.5 flex items-center justify-center rounded bg-black/55 text-white transition-opacity ${
-              isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+            className={`sm:hidden absolute inset-0 flex items-center justify-center rounded-[4px] bg-black/55 text-white transition-opacity ${
+              isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
             }`}
           >
             {isCurrent && isPlaying ? (

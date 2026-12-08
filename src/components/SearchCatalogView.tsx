@@ -90,7 +90,7 @@ export const SearchCatalogView: React.FC<SearchCatalogViewProps> = ({
   const topSongAlbum = topSong ? albumById.get(topSong.albumId) : undefined;
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-8 pt-4 sm:pt-6">
       <div className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[var(--md-on-surface)]">

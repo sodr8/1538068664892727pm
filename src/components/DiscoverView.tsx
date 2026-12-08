@@ -5,6 +5,7 @@ import {
   Disc3,
   Play,
   PlusCircle,
+  Shuffle,
   SlidersHorizontal,
 } from 'lucide-react';
 import type { Album, PersonalizedPlaylist, Song, TasteProfile } from '../types';
@@ -29,6 +30,7 @@ interface DiscoverViewProps {
   onSelectAlbum: (albumId: string | null) => void;
   onSelectPlaylist: (playlistId: string | null) => void;
   onPlaySong: (song: Song, queue?: Song[]) => void;
+  onShufflePlay?: (songs: Song[]) => void;
   onPlayPlaylist: (playlist: PersonalizedPlaylist) => void;
   onToggleFavorite: (song: Song) => void;
   onAddToCollection: (song: Song) => void;
@@ -50,6 +52,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   onSelectAlbum,
   onSelectPlaylist,
   onPlaySong,
+  onShufflePlay,
   onPlayPlaylist,
   onToggleFavorite,
   onAddToCollection,
@@ -91,7 +94,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
     const totalSec = albumSongs.reduce((sum, s) => sum + s.durationSec, 0);
 
     return (
-      <div className="-mx-4 sm:-mx-6 -mt-4 sm:-mt-6">
+      <div className="-mx-4 sm:-mx-6">
         <section
           className="px-4 sm:px-8 pt-5 pb-8 space-y-6"
           style={{
@@ -151,6 +154,17 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             >
               <Play className="w-6 h-6 fill-current ml-0.5" />
             </button>
+            {onShufflePlay && (
+              <button
+                type="button"
+                disabled={albumSongs.length === 0}
+                onClick={() => onShufflePlay(albumSongs)}
+                aria-label="Zufallswiedergabe starten"
+                className="w-11 h-11 flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] hover:scale-105 transition-all disabled:opacity-40"
+              >
+                <Shuffle className="w-6 h-6" />
+              </button>
+            )}
           </div>
 
           {albumSongs.length === 0 ? (
@@ -159,7 +173,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             </div>
           ) : (
             <div>
-              <div className="hidden md:grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_auto] items-center gap-3 px-4 pb-2 mb-1 border-b border-[var(--md-outline)] text-xs font-medium text-[var(--md-on-surface-variant)]">
+              <div className="hidden md:grid grid-cols-[minmax(0,2.4fr)_minmax(0,0.9fr)_auto] items-center gap-3 px-4 pb-2 mb-1 border-b border-[var(--md-outline)] dark:border-white/[0.08] text-xs font-medium text-[var(--md-on-surface-variant)]">
                 <span># &nbsp;&nbsp; Titel</span>
                 <span>Album</span>
                 <span className="pr-2 inline-flex items-center justify-end gap-1">
@@ -198,7 +212,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
     const totalSec = playlistSongs.reduce((sum, s) => sum + s.durationSec, 0);
 
     return (
-      <div className="-mx-4 sm:-mx-6 -mt-4 sm:-mt-6">
+      <div className="-mx-4 sm:-mx-6">
         <section
           className="px-4 sm:px-8 pt-5 pb-8 space-y-6"
           style={{
@@ -252,9 +266,20 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             >
               <Play className="w-6 h-6 fill-current ml-0.5" />
             </button>
+            {onShufflePlay && (
+              <button
+                type="button"
+                disabled={playlistSongs.length === 0}
+                onClick={() => onShufflePlay(playlistSongs)}
+                aria-label="Zufallswiedergabe starten"
+                className="w-11 h-11 flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] hover:scale-105 transition-all disabled:opacity-40"
+              >
+                <Shuffle className="w-6 h-6" />
+              </button>
+            )}
           </div>
 
-          <div className="hidden md:grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_auto] items-center gap-3 px-4 pb-2 mb-1 border-b border-[var(--md-outline)] text-xs font-medium text-[var(--md-on-surface-variant)]">
+          <div className="hidden md:grid grid-cols-[minmax(0,2.4fr)_minmax(0,0.9fr)_auto] items-center gap-3 px-4 pb-2 mb-1 border-b border-[var(--md-outline)] dark:border-white/[0.08] text-xs font-medium text-[var(--md-on-surface-variant)]">
             <span># &nbsp;&nbsp; Titel</span>
             <span>Album</span>
             <span className="pr-2 inline-flex items-center justify-end gap-1">
@@ -325,13 +350,13 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
 
   return (
     <div
-      className="-mx-4 sm:-mx-6 -mt-4 sm:-mt-6 px-4 sm:px-6 pt-4 pb-8 space-y-8 transition-colors duration-300"
+      className="-mx-4 sm:-mx-6 px-4 sm:px-6 pb-8 space-y-6 transition-colors duration-300"
       style={{
-        backgroundImage: `linear-gradient(180deg, ${ambientTint}33 0%, transparent 290px)`,
+        backgroundImage: `linear-gradient(180deg, ${ambientTint}38 0%, transparent 290px)`,
       }}
     >
-      {/* Top Spotify Web Filter Chips + Quick Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* Top Spotify Web Sticky Frosted Filter Chips */}
+      <div className="sticky top-0 z-20 -mx-4 sm:-mx-6 px-4 sm:px-6 py-3 backdrop-blur-md bg-[var(--md-surface)]/30 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
           {(
             [
@@ -347,10 +372,10 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setHomeFilter(item.id)}
-                className={`min-h-[34px] px-3.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[32px] px-3.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-[var(--md-on-surface)] text-[var(--md-canvas)]'
-                    : 'bg-[var(--md-surface-container)]/85 text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-high)]'
+                    : 'bg-white/10 dark:bg-white/[0.08] text-[var(--md-on-surface)] hover:bg-white/20 dark:hover:bg-white/[0.15]'
                 }`}
               >
                 {item.label}
@@ -363,7 +388,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
           <button
             type="button"
             onClick={onOpenTasteSettings}
-            className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-full bg-[var(--md-surface-container)]/85 hover:bg-[var(--md-surface-container-high)] text-xs font-medium text-[var(--md-on-surface)] whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 min-h-[32px] px-3 rounded-full bg-white/10 dark:bg-white/[0.08] hover:bg-white/20 dark:hover:bg-white/[0.15] text-xs font-medium text-[var(--md-on-surface)] whitespace-nowrap shrink-0"
           >
             <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--md-primary-text)]" />
             <span>Hörgeschmack</span>
@@ -371,7 +396,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
           <button
             type="button"
             onClick={onOpenSongRequest}
-            className="md:hidden inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-full bg-[var(--md-surface-container)]/85 hover:bg-[var(--md-surface-container-high)] text-xs font-medium text-[var(--md-on-surface)] whitespace-nowrap shrink-0"
+            className="md:hidden inline-flex items-center gap-1.5 min-h-[32px] px-3 rounded-full bg-white/10 dark:bg-white/[0.08] hover:bg-white/20 dark:hover:bg-white/[0.15] text-xs font-medium text-[var(--md-on-surface)] whitespace-nowrap shrink-0"
           >
             <PlusCircle className="w-3.5 h-3.5 text-[var(--md-primary-text)]" />
             <span>Anfragen</span>
@@ -393,13 +418,13 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
             {quickShortcuts.map((item) => (
               <div
                 key={item.id}
                 onMouseEnter={() => setHoveredHue(item.hue)}
                 onMouseLeave={() => setHoveredHue(null)}
-                className="group relative flex items-center rounded-md overflow-hidden bg-[var(--md-surface-container-low)]/90 hover:bg-[var(--md-surface-container-high)] transition-colors"
+                className="group relative flex items-center rounded-[4px] overflow-hidden bg-black/[0.05] dark:bg-white/[0.07] hover:bg-black/[0.09] dark:hover:bg-white/[0.14] transition-colors"
               >
                 <button
                   type="button"
@@ -408,13 +433,13 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                       ? onSelectPlaylist(item.id)
                       : onSelectAlbum(item.id)
                   }
-                  className="flex items-center gap-3 min-w-0 flex-1 pr-3 group-hover:pr-12 text-left h-[56px] sm:h-[64px] transition-[padding] focus-visible:outline-2 focus-visible:outline-[var(--md-primary)]"
+                  className="flex items-center gap-3 min-w-0 flex-1 pr-3 group-hover:pr-12 text-left h-[52px] sm:h-[60px] transition-[padding] focus-visible:outline-2 focus-visible:outline-[var(--md-primary)]"
                 >
                   <img
                     src={item.coverUrl}
                     alt={item.title}
                     referrerPolicy="no-referrer"
-                    className="w-[56px] sm:w-[64px] h-full object-cover shrink-0"
+                    className="w-[52px] sm:w-[60px] h-full object-cover shrink-0 shadow-[4px_0_12px_rgba(0,0,0,0.3)]"
                   />
                   <span className="min-w-0">
                     <span className="block font-display text-[13px] sm:text-sm font-semibold text-[var(--md-on-surface)] truncate">
@@ -455,27 +480,31 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
 
       {/* Spotify Card Shelf: Personalized Playlists */}
       {(homeFilter === 'all' || homeFilter === 'playlists') && (
-        <section className="space-y-4">
+        <section className="space-y-3">
           <div className="flex items-baseline justify-between gap-4">
             <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[var(--md-on-surface)]">
               Für {userName} erstellt
             </h2>
-            <span className="text-xs text-[var(--md-on-surface-variant)] whitespace-nowrap shrink-0">
-              Nach deinem Hörgeschmack
-            </span>
+            <button
+              type="button"
+              onClick={() => setHomeFilter(homeFilter === 'playlists' ? 'all' : 'playlists')}
+              className="text-xs font-bold text-[var(--md-on-surface-variant)] hover:underline whitespace-nowrap shrink-0"
+            >
+              {homeFilter === 'playlists' ? 'Alle Bereiche' : 'Alle anzeigen'}
+            </button>
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 -mx-2">
             {personalizedPlaylists.map((playlist) => (
               <div
                 key={playlist.id}
-                className="group relative flex flex-col p-3.5 rounded-lg bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container-high)] transition-colors"
+                className="group relative flex flex-col p-3 rounded-md bg-transparent hover:bg-[var(--md-surface-container-low)] transition-colors"
               >
                 <div className="relative mb-3">
                   <button
                     type="button"
                     onClick={() => onSelectPlaylist(playlist.id)}
-                    className="block w-full text-left rounded-md overflow-hidden focus-visible:outline-2 focus-visible:outline-[var(--md-primary)]"
+                    className="block w-full text-left rounded-md overflow-hidden shadow-[0_8px_24px_rgba(0,0,0,0.45)] focus-visible:outline-2 focus-visible:outline-[var(--md-primary)]"
                   >
                     <ArtworkCover
                       src={playlist.coverUrl}
@@ -514,17 +543,21 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
 
       {/* Spotify Card Shelf: Albums */}
       {(homeFilter === 'all' || homeFilter === 'albums') && (
-        <section className="space-y-4">
+        <section className="space-y-3">
           <div className="flex items-baseline justify-between gap-4">
             <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[var(--md-on-surface)]">
               Alben im Katalog
             </h2>
-            <span className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)]">
-              {albums.length} Alben
-            </span>
+            <button
+              type="button"
+              onClick={() => setHomeFilter(homeFilter === 'albums' ? 'all' : 'albums')}
+              className="text-xs font-bold text-[var(--md-on-surface-variant)] hover:underline whitespace-nowrap shrink-0"
+            >
+              {homeFilter === 'albums' ? 'Alle Bereiche' : 'Alle anzeigen'}
+            </button>
           </div>
 
-          <div className="flex lg:grid lg:grid-cols-5 gap-4 overflow-x-auto no-scrollbar pb-2 -mx-1 px-1 snap-x">
+          <div className="flex lg:grid lg:grid-cols-5 gap-2 overflow-x-auto no-scrollbar pb-2 -mx-2 px-0 snap-x">
             {albums.map((album) => {
               const albumTracks = songs
                 .filter((s) => s.albumId === album.id)
@@ -532,13 +565,13 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
               return (
                 <div
                   key={album.id}
-                  className="group snap-start shrink-0 w-[170px] sm:w-[190px] lg:w-auto flex flex-col p-3 rounded-lg bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container-high)] transition-colors"
+                  className="group snap-start shrink-0 w-[170px] sm:w-[190px] lg:w-auto flex flex-col p-3 rounded-md bg-transparent hover:bg-[var(--md-surface-container-low)] transition-colors"
                 >
                   <div className="relative mb-3">
                     <button
                       type="button"
                       onClick={() => onSelectAlbum(album.id)}
-                      className="block w-full text-left rounded-md overflow-hidden focus-visible:outline-2 focus-visible:outline-[var(--md-primary)]"
+                      className="block w-full text-left rounded-md overflow-hidden shadow-[0_8px_24px_rgba(0,0,0,0.45)] focus-visible:outline-2 focus-visible:outline-[var(--md-primary)]"
                     >
                       <ArtworkCover
                         src={album.coverUrl}
@@ -612,7 +645,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
           </div>
         ) : (
           <div>
-            <div className="hidden md:grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_auto] items-center gap-3 px-4 pb-2 mb-1 border-b border-[var(--md-outline)] text-xs font-medium text-[var(--md-on-surface-variant)]">
+            <div className="hidden md:grid grid-cols-[minmax(0,2.4fr)_minmax(0,0.9fr)_auto] items-center gap-3 px-4 pb-2 mb-1 border-b border-[var(--md-outline)] dark:border-white/[0.08] text-xs font-medium text-[var(--md-on-surface-variant)]">
               <span># &nbsp;&nbsp; Titel</span>
               <span>Album</span>
               <span className="pr-2 inline-flex items-center justify-end gap-1">

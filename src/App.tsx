@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
   Compass,
   FolderHeart,
   Heart,
@@ -7,6 +9,7 @@ import {
   Inbox,
   Library,
   Lock,
+  Pin,
   Play,
   Plus,
   Search,
@@ -32,6 +35,22 @@ import { SongRequestModal } from './components/SongRequestModal';
 type AppTab = 'discover' | 'search' | 'collections' | 'admin';
 type SidebarLibraryFilter = 'collections' | 'albums';
 
+interface NavSnapshot {
+  activeTab: AppTab;
+  selectedAlbumId: string | null;
+  selectedPlaylistId: string | null;
+  selectedCollectionId: string | null;
+  showFavoritesView: boolean;
+}
+
+const INITIAL_NAV: NavSnapshot = {
+  activeTab: 'discover',
+  selectedAlbumId: null,
+  selectedPlaylistId: null,
+  selectedCollectionId: null,
+  showFavoritesView: false,
+};
+
 const STORAGE_USER_KEY = 'pizzaschleppa_active_user';
 const STORAGE_THEME_KEY = 'pizzaschleppa_theme';
 
@@ -47,7 +66,14 @@ export default function App() {
   const [showFavoritesView, setShowFavoritesView] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [sidebarFilter, setSidebarFilter] = useState<SidebarLibraryFilter>('collections');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [libraryFilterOpen, setLibraryFilterOpen] = useState(false);
+  const [libraryFilterQuery, setLibraryFilterQuery] = useState('');
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
+
+  const [navHistory, setNavHistory] = useState<NavSnapshot[]>([INITIAL_NAV]);
+  const [navIndex, setNavIndex] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Modals & sheets
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
@@ -242,6 +268,16 @@ export default function App() {
     [handlePlaySong, songById]
   );
 
+  const handleShufflePlay = useCallback(
+    (list: Song[]) => {
+      if (list.length === 0) return;
+      setShuffle(true);
+      const pick = list[Math.floor(Math.random() * list.length)] ?? list[0];
+      handlePlaySong(pick, list);
+    },
+    [handlePlaySong]
+  );
+
   const handleToggleFavorite = useCallback(
     async (song: Song) => {
       if (!data) return;
@@ -332,32 +368,119 @@ export default function App() {
     setData(updated);
   };
 
+  const applyNavSnapshot = useCallback((snap: NavSnapshot) => {
+    setActiveTab(snap.activeTab);
+    setSelectedAlbumId(snap.selectedAlbumId);
+    setSelectedPlaylistId(snap.selectedPlaylistId);
+    setSelectedCollectionId(snap.selectedCollectionId);
+    setShowFavoritesView(snap.showFavoritesView);
+  }, []);
+
+  const pushNav = useCallback(
+    (next: NavSnapshot) => {
+      const cur = navHistory[navIndex];
+      if (
+        cur &&
+        cur.activeTab === next.activeTab &&
+        cur.selectedAlbumId === next.selectedAlbumId &&
+        cur.selectedPlaylistId === next.selectedPlaylistId &&
+        cur.selectedCollectionId === next.selectedCollectionId &&
+        cur.showFavoritesView === next.showFavoritesView
+      ) {
+        return;
+      }
+      applyNavSnapshot(next);
+      const trimmed = navHistory.slice(0, navIndex + 1);
+      setNavHistory([...trimmed, next]);
+      setNavIndex(trimmed.length);
+    },
+    [applyNavSnapshot, navHistory, navIndex]
+  );
+
+  const canGoBack = navIndex > 0;
+  const canGoForward = navIndex < navHistory.length - 1;
+
+  const handleGoBack = useCallback(() => {
+    if (!canGoBack) return;
+    const prevIdx = navIndex - 1;
+    setNavIndex(prevIdx);
+    applyNavSnapshot(navHistory[prevIdx]);
+  }, [applyNavSnapshot, canGoBack, navHistory, navIndex]);
+
+  const handleGoForward = useCallback(() => {
+    if (!canGoForward) return;
+    const nextIdx = navIndex + 1;
+    setNavIndex(nextIdx);
+    applyNavSnapshot(navHistory[nextIdx]);
+  }, [applyNavSnapshot, canGoForward, navHistory, navIndex]);
+
+  // Global keyboard shortcut: Ctrl+K / Cmd+K or / focuses Spotify search bar
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') || (e.key === '/' && !isTyping)) {
+        e.preventDefault();
+        setActiveTab('search');
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const navigateHome = () => {
-    setSelectedAlbumId(null);
-    setSelectedPlaylistId(null);
-    setSelectedCollectionId(null);
-    setShowFavoritesView(false);
-    setActiveTab('discover');
+    pushNav(INITIAL_NAV);
   };
 
   const navigateToAlbum = (albumId: string | null) => {
-    setSelectedPlaylistId(null);
-    setSelectedCollectionId(null);
-    setShowFavoritesView(false);
-    setSelectedAlbumId(albumId);
-    setActiveTab('discover');
+    pushNav({
+      activeTab: 'discover',
+      selectedAlbumId: albumId,
+      selectedPlaylistId: null,
+      selectedCollectionId: null,
+      showFavoritesView: false,
+    });
+  };
+
+  const navigateToPlaylist = (playlistId: string | null) => {
+    pushNav({
+      activeTab: 'discover',
+      selectedAlbumId: null,
+      selectedPlaylistId: playlistId,
+      selectedCollectionId: null,
+      showFavoritesView: false,
+    });
   };
 
   const openLibraryCollection = (collectionId: string) => {
-    setShowFavoritesView(false);
-    setSelectedCollectionId(collectionId);
-    setActiveTab('collections');
+    pushNav({
+      activeTab: 'collections',
+      selectedAlbumId: null,
+      selectedPlaylistId: null,
+      selectedCollectionId: collectionId,
+      showFavoritesView: false,
+    });
   };
 
   const openLibraryFavorites = () => {
-    setSelectedCollectionId(null);
-    setShowFavoritesView(true);
-    setActiveTab('collections');
+    pushNav({
+      activeTab: 'collections',
+      selectedAlbumId: null,
+      selectedPlaylistId: null,
+      selectedCollectionId: null,
+      showFavoritesView: true,
+    });
+  };
+
+  const navigateToTab = (tab: AppTab) => {
+    pushNav({
+      activeTab: tab,
+      selectedAlbumId: null,
+      selectedPlaylistId: null,
+      selectedCollectionId: null,
+      showFavoritesView: false,
+    });
   };
 
   if (loading) {
@@ -432,9 +555,9 @@ export default function App() {
       />
 
       {/* SPOTIFY WEB DESKTOP / iPAD TOP BAR */}
-      <header className="hidden md:grid grid-cols-[minmax(0,1fr)_minmax(340px,480px)_minmax(0,1fr)] items-center gap-4 h-16 px-4 bg-[var(--md-canvas)] shrink-0 z-40">
-        {/* Zone 1: Brand Wordmark */}
-        <div className="flex items-center min-w-0">
+      <header className="hidden md:grid grid-cols-[minmax(0,1fr)_minmax(340px,520px)_minmax(0,1fr)] items-center gap-4 h-16 px-4 bg-[var(--md-canvas)] shrink-0 z-40">
+        {/* Zone 1: Brand Wordmark + Back/Forward History Arrows */}
+        <div className="flex items-center gap-3 min-w-0">
           <a
             href="#discover"
             onClick={(e) => {
@@ -442,10 +565,30 @@ export default function App() {
               navigateHome();
             }}
             aria-label="pizzaschleppa Music Startseite"
-            className="focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] rounded-lg py-1"
+            className="focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] rounded-lg py-1 shrink-0"
           >
             <BrandMark />
           </a>
+          <div className="hidden lg:flex items-center gap-1 ml-1">
+            <button
+              type="button"
+              onClick={handleGoBack}
+              disabled={!canGoBack}
+              aria-label="Zurück"
+              className="w-8 h-8 flex items-center justify-center rounded-full bg-[var(--md-surface-container-low)] text-[var(--md-on-surface)] disabled:opacity-35 hover:bg-[var(--md-surface-container)] transition-opacity"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleGoForward}
+              disabled={!canGoForward}
+              aria-label="Vorwärts"
+              className="w-8 h-8 flex items-center justify-center rounded-full bg-[var(--md-surface-container-low)] text-[var(--md-on-surface)] disabled:opacity-35 hover:bg-[var(--md-surface-container)] transition-opacity"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Zone 2: Circular Home Button + Global Spotify Search Bar */}
@@ -454,7 +597,7 @@ export default function App() {
             type="button"
             onClick={navigateHome}
             aria-label="Startseite (Entdecken)"
-            aria-current={activeTab === 'discover' ? 'page' : undefined}
+            aria-current={activeTab === 'discover' && !selectedAlbumId && !selectedPlaylistId ? 'page' : undefined}
             className={`w-11 h-11 flex items-center justify-center rounded-full transition-transform hover:scale-105 shrink-0 ${
               activeTab === 'discover'
                 ? 'bg-[var(--md-surface-container-high)] text-[var(--md-on-surface)]'
@@ -470,18 +613,26 @@ export default function App() {
               aria-hidden="true"
             />
             <input
+              ref={searchInputRef}
               type="text"
               inputMode="search"
               value={searchQuery}
-              onFocus={() => setActiveTab('search')}
+              onFocus={() => {
+                if (activeTab !== 'search') navigateToTab('search');
+              }}
               onChange={(e) => {
                 setSearchQuery(e.target.value);
-                if (activeTab !== 'search') setActiveTab('search');
+                if (activeTab !== 'search') navigateToTab('search');
               }}
               placeholder="Was möchtest du hören?"
               aria-label="Globalen Katalog durchsuchen"
-              className="w-full h-11 pl-10 pr-20 rounded-full bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container)] focus:bg-[var(--md-surface-container)] border border-transparent focus:border-[var(--md-primary)] text-sm text-[var(--md-on-surface)] placeholder:text-[var(--md-on-surface-variant)] focus:outline-none transition-colors"
+              className="w-full h-11 pl-10 pr-24 rounded-full bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container)] focus:bg-[var(--md-surface-container)] border border-transparent focus:border-[var(--md-primary)] text-sm text-[var(--md-on-surface)] placeholder:text-[var(--md-on-surface-variant)] focus:outline-none transition-colors"
             />
+            {!searchQuery && (
+              <kbd className="hidden xl:inline-flex items-center px-1.5 py-0.5 rounded bg-[var(--md-surface-container)] text-[10px] font-mono-tabular text-[var(--md-on-surface-variant)] absolute right-11 top-1/2 -translate-y-1/2 pointer-events-none">
+                Ctrl K
+              </kbd>
+            )}
             {searchQuery && (
               <button
                 type="button"
@@ -494,7 +645,7 @@ export default function App() {
             )}
             <button
               type="button"
-              onClick={() => setActiveTab('search')}
+              onClick={() => navigateToTab('search')}
               aria-label="Alle Genres und Katalog öffnen"
               className={`absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-full border-l border-[var(--md-outline)] transition-colors ${
                 activeTab === 'search'
@@ -507,7 +658,7 @@ export default function App() {
           </div>
         </div>
 
-        {/* Zone 3: Song anfragen + Admin + Account Avatar */}
+        {/* Zone 3: Song anfragen + Admin + Spotify Avatar Ring */}
         <div className="flex items-center justify-end gap-2 shrink-0">
           <button
             type="button"
@@ -521,7 +672,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setActiveTab('admin')}
+            onClick={() => navigateToTab('admin')}
             aria-current={activeTab === 'admin' ? 'page' : undefined}
             className={`inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'admin'
@@ -540,9 +691,11 @@ export default function App() {
             type="button"
             onClick={() => setAccountModalOpen(true)}
             aria-label={`Konto und Geschmack: ${data.currentUser.name}`}
-            className="w-10 h-10 flex items-center justify-center rounded-full bg-[var(--md-surface-container-high)] hover:scale-105 text-sm font-bold text-[var(--md-on-surface)] transition-transform shrink-0 border border-[var(--md-outline)]"
+            className="w-11 h-11 p-1.5 rounded-full bg-[var(--md-surface-container-low)] hover:scale-105 transition-transform shrink-0 flex items-center justify-center"
           >
-            {userInitial}
+            <span className="w-full h-full rounded-full bg-[var(--md-primary)] text-white flex items-center justify-center text-xs font-bold">
+              {userInitial}
+            </span>
           </button>
         </div>
       </header>
@@ -580,213 +733,294 @@ export default function App() {
         {/* LEFT SIDEBAR: DEINE BIBLIOTHEK (md+) */}
         <aside
           aria-label="Deine Bibliothek"
-          className="hidden md:flex flex-col w-[78px] lg:w-[264px] xl:w-[290px] shrink-0 rounded-lg bg-[var(--md-surface)] border border-[var(--md-outline)] overflow-hidden"
+          className={`hidden md:flex flex-col shrink-0 rounded-lg bg-[var(--md-surface)] border border-[var(--md-outline)] dark:border-transparent overflow-hidden transition-[width] duration-200 ${
+            sidebarCollapsed ? 'w-[74px]' : 'w-[78px] lg:w-[272px] xl:w-[300px]'
+          }`}
         >
           {/* Library Header */}
           <div className="px-3 lg:px-4 pt-3.5 pb-2.5 flex items-center justify-between gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => {
-                setSelectedCollectionId(null);
-                setShowFavoritesView(false);
-                setActiveTab('collections');
-              }}
-              aria-label="Deine Bibliothek öffnen"
-              className="flex items-center justify-center lg:justify-start gap-2.5 min-h-[40px] flex-1 lg:flex-initial text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] transition-colors"
+              onClick={() => setSidebarCollapsed((c) => !c)}
+              aria-label={sidebarCollapsed ? 'Bibliothek erweitern' : 'Bibliothek einklappen'}
+              title={sidebarCollapsed ? 'Bibliothek erweitern' : 'Bibliothek einklappen'}
+              className="flex items-center justify-center lg:justify-start gap-2.5 min-h-[38px] flex-1 lg:flex-initial text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] transition-colors"
             >
               <Library className="w-5 h-5 shrink-0" />
-              <span className="hidden lg:inline font-display text-sm font-bold tracking-tight">
-                Deine Bibliothek
-              </span>
+              {!sidebarCollapsed && (
+                <span className="hidden lg:inline font-display text-sm font-bold tracking-tight whitespace-nowrap">
+                  Deine Bibliothek
+                </span>
+              )}
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedCollectionId(null);
-                setShowFavoritesView(false);
-                setActiveTab('collections');
-              }}
-              aria-label="Neue Playlist oder Bibliothek verwalten"
-              className="hidden lg:flex w-8 h-8 items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-low)] hover:text-[var(--md-on-surface)] transition-colors shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
+            {!sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={() => navigateToTab('collections')}
+                aria-label="Neue Playlist erstellen oder Bibliothek verwalten"
+                className="hidden lg:inline-flex items-center gap-1 min-h-[32px] px-3 rounded-full bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container)] text-xs font-semibold text-[var(--md-on-surface)] transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Erstellen</span>
+              </button>
+            )}
           </div>
 
-          {/* Library Filter Chips */}
-          <div className="hidden lg:flex items-center gap-1.5 px-4 pb-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setSidebarFilter('collections')}
-              className={`min-h-[30px] px-3 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                sidebarFilter === 'collections'
-                  ? 'bg-[var(--md-on-surface)] text-[var(--md-canvas)]'
-                  : 'bg-[var(--md-surface-container-low)] text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container)]'
-              }`}
-            >
-              Playlists
-            </button>
-            <button
-              type="button"
-              onClick={() => setSidebarFilter('albums')}
-              className={`min-h-[30px] px-3 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                sidebarFilter === 'albums'
-                  ? 'bg-[var(--md-on-surface)] text-[var(--md-canvas)]'
-                  : 'bg-[var(--md-surface-container-low)] text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container)]'
-              }`}
-            >
-              Alben
-            </button>
-          </div>
+          {/* Library Filter Chips + Inline Filter Toggle */}
+          {!sidebarCollapsed && (
+            <div className="hidden lg:block px-4 pb-2.5 space-y-2 shrink-0">
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSidebarFilter('collections')}
+                    className={`min-h-[30px] px-3 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      sidebarFilter === 'collections'
+                        ? 'bg-[var(--md-on-surface)] text-[var(--md-canvas)]'
+                        : 'bg-[var(--md-surface-container-low)] text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container)]'
+                    }`}
+                  >
+                    Playlists
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSidebarFilter('albums')}
+                    className={`min-h-[30px] px-3 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      sidebarFilter === 'albums'
+                        ? 'bg-[var(--md-on-surface)] text-[var(--md-canvas)]'
+                        : 'bg-[var(--md-surface-container-low)] text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container)]'
+                    }`}
+                  >
+                    Alben
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLibraryFilterOpen((open) => {
+                      if (open) setLibraryFilterQuery('');
+                      return !open;
+                    });
+                  }}
+                  aria-label="In Bibliothek filtern"
+                  className={`w-8 h-8 flex items-center justify-center rounded-full transition-colors ${
+                    libraryFilterOpen
+                      ? 'bg-[var(--md-surface-container)] text-[var(--md-on-surface)]'
+                      : 'text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-low)] hover:text-[var(--md-on-surface)]'
+                  }`}
+                >
+                  <Search className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {libraryFilterOpen && (
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={libraryFilterQuery}
+                    onChange={(e) => setLibraryFilterQuery(e.target.value)}
+                    placeholder="In Bibliothek suchen"
+                    aria-label="Bibliothek filtern"
+                    className="w-full h-8 pl-2.5 pr-7 rounded-md bg-[var(--md-surface-container-low)] text-xs text-[var(--md-on-surface)] placeholder:text-[var(--md-on-surface-variant)] focus:outline-none focus:ring-1 focus:ring-[var(--md-primary)]"
+                  />
+                  {libraryFilterQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setLibraryFilterQuery('')}
+                      aria-label="Filter leeren"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Scrollable Library Items */}
           <nav aria-label="Bibliotheks-Elemente" className="flex-1 overflow-y-auto spotify-scroll px-2 pb-3 space-y-1">
             {sidebarFilter === 'collections' ? (
               <>
                 {/* Pinned Lieblingssongs */}
-                <button
-                  type="button"
-                  onClick={openLibraryFavorites}
-                  className={`w-full flex items-center justify-center lg:justify-start gap-3 p-1.5 lg:p-2 rounded-md text-left transition-colors min-h-[56px] ${
-                    activeTab === 'collections' && showFavoritesView
-                      ? 'bg-[var(--md-surface-container)]'
-                      : 'hover:bg-[var(--md-surface-container-low)]'
-                  }`}
-                >
-                  <span className="w-11 h-11 rounded-[4px] bg-gradient-to-br from-blue-600 to-indigo-800 flex items-center justify-center shrink-0">
-                    <Heart className="w-5 h-5 text-white fill-white" />
-                  </span>
-                  <span className="hidden lg:block min-w-0 flex-1">
-                    <span className="block text-sm font-medium text-[var(--md-on-surface)] truncate">
-                      Lieblingssongs
+                {(!libraryFilterQuery.trim() ||
+                  'lieblingssongs'.includes(libraryFilterQuery.trim().toLowerCase())) && (
+                  <button
+                    type="button"
+                    onClick={openLibraryFavorites}
+                    className={`w-full flex items-center justify-center ${
+                      sidebarCollapsed ? '' : 'lg:justify-start'
+                    } gap-3 p-1.5 lg:p-2 rounded-md text-left transition-colors min-h-[56px] ${
+                      activeTab === 'collections' && showFavoritesView
+                        ? 'bg-[var(--md-surface-container)]'
+                        : 'hover:bg-[var(--md-surface-container-low)]'
+                    }`}
+                  >
+                    <span className="w-11 h-11 rounded-[4px] bg-gradient-to-br from-blue-600 to-indigo-800 flex items-center justify-center shrink-0">
+                      <Heart className="w-5 h-5 text-white fill-white" />
                     </span>
-                    <span className="block text-xs text-[var(--md-on-surface-variant)] truncate">
-                      Playlist · {data.currentUser.favoriteSongIds.length} Titel
-                    </span>
-                  </span>
-                </button>
+                    {!sidebarCollapsed && (
+                      <span className="hidden lg:block min-w-0 flex-1">
+                        <span className="block text-sm font-medium text-[var(--md-on-surface)] truncate">
+                          Lieblingssongs
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-xs text-[var(--md-on-surface-variant)] truncate">
+                          <Pin className="w-3 h-3 text-[var(--md-primary-text)] shrink-0 rotate-45" aria-hidden="true" />
+                          <span>Playlist · {data.currentUser.favoriteSongIds.length} Titel</span>
+                        </span>
+                      </span>
+                    )}
+                  </button>
+                )}
 
                 {/* User Private Collections */}
-                {data.collections.map((col) => {
-                  const colSongs = col.songIds
-                    .map((id) => songById.get(id))
-                    .filter((s): s is Song => Boolean(s));
-                  const coverSrc = colSongs[0]
-                    ? colSongs[0].coverUrl || albumById.get(colSongs[0].albumId)?.coverUrl
-                    : undefined;
-                  const active = activeTab === 'collections' && selectedCollectionId === col.id;
+                {data.collections
+                  .filter((col) =>
+                    !libraryFilterQuery.trim() ||
+                    col.name.toLowerCase().includes(libraryFilterQuery.trim().toLowerCase())
+                  )
+                  .map((col) => {
+                    const colSongs = col.songIds
+                      .map((id) => songById.get(id))
+                      .filter((s): s is Song => Boolean(s));
+                    const coverSrc = colSongs[0]
+                      ? colSongs[0].coverUrl || albumById.get(colSongs[0].albumId)?.coverUrl
+                      : undefined;
+                    const active = activeTab === 'collections' && selectedCollectionId === col.id;
+                    return (
+                      <div
+                        key={col.id}
+                        className={`group flex items-center justify-center ${
+                          sidebarCollapsed ? '' : 'lg:justify-between'
+                        } gap-2 p-1.5 lg:p-2 rounded-md transition-colors min-h-[56px] ${
+                          active
+                            ? 'bg-[var(--md-surface-container)]'
+                            : 'hover:bg-[var(--md-surface-container-low)]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openLibraryCollection(col.id)}
+                          aria-label={`Playlist öffnen: ${col.name}`}
+                          className={`flex items-center justify-center ${
+                            sidebarCollapsed ? '' : 'lg:justify-start'
+                          } gap-3 min-w-0 flex-1 text-left`}
+                        >
+                          <ArtworkCover
+                            src={coverSrc}
+                            alt={col.name}
+                            title={col.name}
+                            size="xs"
+                            className="w-11 h-11"
+                          />
+                          {!sidebarCollapsed && (
+                            <span className="hidden lg:block min-w-0 flex-1">
+                              <span className="block text-sm font-medium text-[var(--md-on-surface)] truncate">
+                                {col.name}
+                              </span>
+                              <span className="inline-flex items-center gap-1 text-xs text-[var(--md-on-surface-variant)] truncate">
+                                <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span>Playlist · {colSongs.length}</span>
+                              </span>
+                            </span>
+                          )}
+                        </button>
+
+                        {!sidebarCollapsed && colSongs.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handlePlaySong(colSongs[0], colSongs)}
+                            aria-label={`Playlist abspielen: ${col.name}`}
+                            className="hidden lg:flex w-8 h-8 items-center justify-center rounded-full bg-[var(--md-primary)] text-white opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity shrink-0"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+              </>
+            ) : (
+              data.albums
+                .filter((album) => {
+                  const q = libraryFilterQuery.trim().toLowerCase();
+                  if (!q) return true;
                   return (
-                    <div
-                      key={col.id}
-                      className={`group flex items-center justify-center lg:justify-between gap-2 p-1.5 lg:p-2 rounded-md transition-colors min-h-[56px] ${
+                    album.title.toLowerCase().includes(q) ||
+                    album.artist.toLowerCase().includes(q)
+                  );
+                })
+                .map((album) => {
+                  const active = activeTab === 'discover' && selectedAlbumId === album.id;
+                  return (
+                    <button
+                      key={album.id}
+                      type="button"
+                      onClick={() => navigateToAlbum(album.id)}
+                      aria-label={`Album öffnen: ${album.title}`}
+                      className={`w-full flex items-center justify-center ${
+                        sidebarCollapsed ? '' : 'lg:justify-start'
+                      } gap-3 p-1.5 lg:p-2 rounded-md text-left transition-colors min-h-[56px] ${
                         active
                           ? 'bg-[var(--md-surface-container)]'
                           : 'hover:bg-[var(--md-surface-container-low)]'
                       }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => openLibraryCollection(col.id)}
-                        aria-label={`Playlist öffnen: ${col.name}`}
-                        className="flex items-center justify-center lg:justify-start gap-3 min-w-0 flex-1 text-left"
-                      >
-                        <ArtworkCover
-                          src={coverSrc}
-                          alt={col.name}
-                          title={col.name}
-                          size="xs"
-                          className="w-11 h-11"
-                        />
+                      <ArtworkCover
+                        src={album.coverUrl}
+                        alt={album.title}
+                        accentHue={album.accentHue}
+                        size="xs"
+                        className="w-11 h-11"
+                      />
+                      {!sidebarCollapsed && (
                         <span className="hidden lg:block min-w-0 flex-1">
                           <span className="block text-sm font-medium text-[var(--md-on-surface)] truncate">
-                            {col.name}
+                            {album.title}
                           </span>
-                          <span className="inline-flex items-center gap-1 text-xs text-[var(--md-on-surface-variant)] truncate">
-                            <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
-                            <span>Playlist · {colSongs.length}</span>
+                          <span className="block text-xs text-[var(--md-on-surface-variant)] truncate">
+                            Album · {album.artist}
                           </span>
                         </span>
-                      </button>
-
-                      {colSongs.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => handlePlaySong(colSongs[0], colSongs)}
-                          aria-label={`Playlist abspielen: ${col.name}`}
-                          className="hidden lg:flex w-8 h-8 items-center justify-center rounded-full bg-[var(--md-primary)] text-white opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity shrink-0"
-                        >
-                          <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-                        </button>
                       )}
-                    </div>
+                    </button>
                   );
-                })}
-              </>
-            ) : (
-              data.albums.map((album) => {
-                const active = activeTab === 'discover' && selectedAlbumId === album.id;
-                return (
-                  <button
-                    key={album.id}
-                    type="button"
-                    onClick={() => navigateToAlbum(album.id)}
-                    aria-label={`Album öffnen: ${album.title}`}
-                    className={`w-full flex items-center justify-center lg:justify-start gap-3 p-1.5 lg:p-2 rounded-md text-left transition-colors min-h-[56px] ${
-                      active
-                        ? 'bg-[var(--md-surface-container)]'
-                        : 'hover:bg-[var(--md-surface-container-low)]'
-                    }`}
-                  >
-                    <ArtworkCover
-                      src={album.coverUrl}
-                      alt={album.title}
-                      accentHue={album.accentHue}
-                      size="xs"
-                      className="w-11 h-11"
-                    />
-                    <span className="hidden lg:block min-w-0 flex-1">
-                      <span className="block text-sm font-medium text-[var(--md-on-surface)] truncate">
-                        {album.title}
-                      </span>
-                      <span className="block text-xs text-[var(--md-on-surface-variant)] truncate">
-                        Album · {album.artist}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })
+                })
             )}
           </nav>
 
           {/* Bottom User Status Switcher in Left Sidebar (lg+) */}
-          <button
-            type="button"
-            onClick={() => setAccountModalOpen(true)}
-            aria-label={`Konto und Geschmack: ${data.currentUser.name}`}
-            className="hidden lg:flex items-center gap-3 px-4 py-3 border-t border-[var(--md-outline)] hover:bg-[var(--md-surface-container-low)] transition-colors text-left shrink-0"
-          >
-            <span className="w-8 h-8 rounded-full bg-[var(--md-surface-container)] flex items-center justify-center shrink-0">
-              {isAdmin ? (
-                <ShieldCheck className="w-4 h-4 text-[var(--md-primary-text)]" />
-              ) : (
-                <UserIcon className="w-4 h-4" />
-              )}
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block text-xs font-semibold text-[var(--md-on-surface)] truncate">
-                {data.currentUser.name}
+          {!sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={() => setAccountModalOpen(true)}
+              aria-label={`Konto und Geschmack: ${data.currentUser.name}`}
+              className="hidden lg:flex items-center gap-3 px-4 py-3 border-t border-[var(--md-outline)] dark:border-white/[0.06] hover:bg-[var(--md-surface-container-low)] transition-colors text-left shrink-0"
+            >
+              <span className="w-8 h-8 rounded-full bg-[var(--md-surface-container)] flex items-center justify-center shrink-0">
+                {isAdmin ? (
+                  <ShieldCheck className="w-4 h-4 text-[var(--md-primary-text)]" />
+                ) : (
+                  <UserIcon className="w-4 h-4" />
+                )}
               </span>
-              <span className="block text-[11px] text-[var(--md-on-surface-variant)] truncate">
-                {isAdmin ? 'Administrator' : 'Hörer'}
+              <span className="min-w-0 flex-1">
+                <span className="block text-xs font-semibold text-[var(--md-on-surface)] truncate">
+                  {data.currentUser.name}
+                </span>
+                <span className="block text-[11px] text-[var(--md-on-surface-variant)] truncate">
+                  {isAdmin ? 'Administrator' : 'Hörer'}
+                </span>
               </span>
-            </span>
-          </button>
+            </button>
+          )}
         </aside>
 
         {/* CENTER MAIN PANEL */}
         <main
-          className={`flex-1 min-w-0 md:rounded-lg md:bg-[var(--md-surface)] md:border md:border-[var(--md-outline)] md:overflow-y-auto spotify-scroll px-4 sm:px-6 pt-4 sm:pt-6 ${mainMobileBottomPadding}`}
+          className={`flex-1 min-w-0 md:rounded-lg md:bg-[var(--md-surface)] md:border md:border-[var(--md-outline)] dark:md:border-transparent md:overflow-y-auto spotify-scroll px-4 sm:px-6 ${mainMobileBottomPadding}`}
         >
           {activeTab === 'discover' && (
             <DiscoverView
@@ -800,15 +1034,10 @@ export default function App() {
               isPlaying={isPlaying}
               selectedAlbumId={selectedAlbumId}
               selectedPlaylistId={selectedPlaylistId}
-              onSelectAlbum={(id) => {
-                setSelectedPlaylistId(null);
-                setSelectedAlbumId(id);
-              }}
-              onSelectPlaylist={(id) => {
-                setSelectedAlbumId(null);
-                setSelectedPlaylistId(id);
-              }}
+              onSelectAlbum={(id) => navigateToAlbum(id)}
+              onSelectPlaylist={(id) => navigateToPlaylist(id)}
               onPlaySong={handlePlaySong}
+              onShufflePlay={handleShufflePlay}
               onPlayPlaylist={handlePlayPlaylist}
               onToggleFavorite={handleToggleFavorite}
               onAddToCollection={(song) => setCollectionModalSong(song)}
@@ -836,6 +1065,7 @@ export default function App() {
 
           {activeTab === 'collections' && (
             <CollectionsView
+              userName={data.currentUser.name}
               collections={data.collections}
               songs={data.songs}
               albums={data.albums}
@@ -846,9 +1076,14 @@ export default function App() {
               isPlaying={isPlaying}
               selectedCollectionId={selectedCollectionId}
               showFavoritesView={showFavoritesView}
-              onSelectCollection={setSelectedCollectionId}
-              onSelectFavoritesView={setShowFavoritesView}
+              onSelectCollection={(colId) =>
+                colId ? openLibraryCollection(colId) : navigateToTab('collections')
+              }
+              onSelectFavoritesView={(open) =>
+                open ? openLibraryFavorites() : navigateToTab('collections')
+              }
               onPlaySong={handlePlaySong}
+              onShufflePlay={handleShufflePlay}
               onToggleFavorite={handleToggleFavorite}
               onAddToCollection={(song) => setCollectionModalSong(song)}
               onCreateCollection={handleCreateCollection}
@@ -961,7 +1196,7 @@ export default function App() {
                 if (item.id === 'discover') {
                   navigateHome();
                 } else {
-                  setActiveTab(item.id);
+                  navigateToTab(item.id);
                 }
               }}
               aria-current={active ? 'page' : undefined}

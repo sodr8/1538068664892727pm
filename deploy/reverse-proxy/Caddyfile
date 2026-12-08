@@ -1,0 +1,16 @@
+# Example Caddyfile for pizzaschleppa Music behind automatic HTTPS reverse proxy
+music.example.com {
+    encode zstd gzip
+
+    # Allow 150 MB FLAC/WAV audio uploads from Admin Panel
+    request_body {
+        max_size 160MB
+    }
+
+    reverse_proxy 127.0.0.1:3000 {
+        header_up X-Real-IP {remote_host}
+        health_uri /api/health
+        health_interval 30s
+        health_timeout 5s
+    }
+}
