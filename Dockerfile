@@ -22,14 +22,23 @@ RUN if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit
 FROM node:22-alpine AS runner
 WORKDIR /app
 
+ARG APP_VERSION=1.0.0
+ARG GIT_SHA=local
+ARG BUILD_DATE=unknown
+
 LABEL org.opencontainers.image.title="pizzaschleppa Music" \
       org.opencontainers.image.description="Minimalist Spotify-inspired FLAC & Audio Streaming Platform ready for Reverse Proxy deployment" \
+      org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.revision="${GIT_SHA}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 ENV NODE_ENV=production \
     PORT=3000 \
     DATA_DIR=/app/data \
-    TRUST_PROXY=1
+    TRUST_PROXY=1 \
+    APP_VERSION="${APP_VERSION}" \
+    GIT_SHA="${GIT_SHA}"
 
 RUN mkdir -p /app/data/uploads && chown -R node:node /app
 

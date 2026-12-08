@@ -3,8 +3,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    # Replace with your published GHCR image when deploying prebuilt releases:
-    # image: ghcr.io/<owner>/<repo>:latest
+    # For versioned production deployments behind a reverse proxy, pin an exact tag:
+    # image: ghcr.io/<owner>/<repo>:${APP_VERSION:-1.0.0}
     container_name: pizzaschleppa-music
     restart: unless-stopped
     environment:

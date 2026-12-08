@@ -14,6 +14,21 @@ const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), '
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const DB_PATH = path.join(DATA_DIR, 'db.json');
 
+function resolveAppVersion(): string {
+  if (process.env.APP_VERSION?.trim()) return process.env.APP_VERSION.trim();
+  try {
+    const pkgRaw = fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf-8');
+    const pkg = JSON.parse(pkgRaw) as { version?: string };
+    if (pkg.version?.trim()) return pkg.version.trim();
+  } catch {
+    // Ignore missing package.json
+  }
+  return '0.0.0';
+}
+
+const APP_VERSION = resolveAppVersion();
+const GIT_SHA = process.env.GIT_SHA?.trim() || 'local';
+
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
 // Ensure all seed WAV tracks exist so every song in the catalog plays real audio
@@ -240,6 +255,8 @@ async function startServer() {
     res.json({
       ok: true,
       service: 'pizzaschleppa-music',
+      version: APP_VERSION,
+      commit: GIT_SHA,
       uptimeSec: Math.round(process.uptime()),
       songs: db.songs.length,
       albums: db.albums.length,

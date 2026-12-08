@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Optional SemVer release tag (e.g. 1.0.0 or 1.2.0-rc.1)"
+        required: false
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -51,54 +56,101 @@ jobs:
           npm run build:server
 
   docker:
-    name: Build, Verify & Push Docker Image
+    name: Build, Verify & Release amd64 Image
     needs: verify
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       packages: write
       id-token: write
       attestations: write
     outputs:
-      image_tag: ${{ steps.meta.outputs.tags }}
+      app_version: ${{ steps.version.outputs.app_version }}
+      image_tags: ${{ steps.meta.outputs.tags }}
       image_digest: ${{ steps.build_push.outputs.digest }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Normalize lowercase repository image name
-        id: repo
+      - name: Resolve container release version & metadata
+        id: version
         run: |
+          set -euo pipefail
           IMAGE_NAME="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          MANUAL_VERSION="${{ inputs.release_version || '' }}"
+          MANUAL_VERSION="${MANUAL_VERSION#v}"
+
+          EXTRA_TAGS=""
+          IS_STABLE_RELEASE="false"
+
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            APP_VERSION="${GITHUB_REF_NAME#v}"
+            if [[ "$APP_VERSION" != *-* ]]; then
+              IS_STABLE_RELEASE="true"
+            fi
+          elif [[ -n "$MANUAL_VERSION" ]]; then
+            APP_VERSION="$MANUAL_VERSION"
+            if [[ "$APP_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+              IS_STABLE_RELEASE="true"
+              MAJOR="${BASH_REMATCH[1]}"
+              MINOR="${BASH_REMATCH[2]}"
+              EXTRA_TAGS="${MAJOR}.${MINOR},${MAJOR}"
+            fi
+          elif [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            APP_VERSION="${PKG_VERSION}-pr.${{ github.event.number }}.${SHORT_SHA}"
+          else
+            APP_VERSION="${PKG_VERSION}-sha.${SHORT_SHA}"
+          fi
+
           echo "image_name=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+          echo "extra_tags=${EXTRA_TAGS}" >> "$GITHUB_OUTPUT"
+          echo "is_stable_release=${IS_STABLE_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: ${APP_VERSION} (stable tag release: ${IS_STABLE_RELEASE})"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Extract Docker metadata & tags
+      - name: Generate OCI tags & labels
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ steps.repo.outputs.image_name }}
+          images: ${{ env.REGISTRY }}/${{ steps.version.outputs.image_name }}
+          labels: |
+            org.opencontainers.image.title=pizzaschleppa Music
+            org.opencontainers.image.version=${{ steps.version.outputs.app_version }}
+            org.opencontainers.image.revision=${{ steps.version.outputs.short_sha }}
           tags: |
-            type=ref,event=branch
-            type=ref,event=pr
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=raw,value=latest,enable=${{ steps.version.outputs.is_stable_release == 'true' || github.ref_name == github.event.repository.default_branch }}
+            type=ref,event=branch
+            type=ref,event=pr
             type=sha,prefix=sha-
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ steps.version.outputs.app_version }},enable=${{ github.event_name != 'pull_request' }}
+            type=raw,value=${{ steps.version.outputs.extra_tags }},enable=${{ steps.version.outputs.extra_tags != '' }}
 
-      - name: Build single-arch image for container smoke test
+      - name: Build amd64 image for container smoke test
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64
           load: true
           tags: pizzaschleppa-music:ci-test
+          build-args: |
+            APP_VERSION=${{ steps.version.outputs.app_version }}
+            GIT_SHA=${{ steps.version.outputs.short_sha }}
+            BUILD_DATE=${{ steps.version.outputs.build_date }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Smoke test container behind simulated reverse proxy
+      - name: Smoke test container & release version behind simulated reverse proxy
         run: |
           set -euo pipefail
           CID=$(docker run -d --rm \
@@ -117,6 +169,8 @@ jobs:
           HEALTH=$(curl -fsS http://127.0.0.1:13000/api/health)
           echo "Health response: $HEALTH"
           echo "$HEALTH" | grep -q '"ok":true'
+          echo "$HEALTH" | grep -q "\"version\":\"${{ steps.version.outputs.app_version }}\""
+          echo "$HEALTH" | grep -q "\"commit\":\"${{ steps.version.outputs.short_sha }}\""
 
           # Verify SPA entry and reverse-proxy forwarded headers + FLAC byte-range support
           curl -fsSI \
@@ -144,7 +198,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push amd64 image to GHCR
+      - name: Push versioned amd64 image to GHCR
         id: build_push
         if: github.event_name != 'pull_request'
         uses: docker/build-push-action@v6
@@ -154,6 +208,10 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            APP_VERSION=${{ steps.version.outputs.app_version }}
+            GIT_SHA=${{ steps.version.outputs.short_sha }}
+            BUILD_DATE=${{ steps.version.outputs.build_date }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -162,6 +220,42 @@ jobs:
         continue-on-error: true
         uses: actions/attest-build-provenance@v2
         with:
-          subject-name: ${{ env.REGISTRY }}/${{ steps.repo.outputs.image_name }}
+          subject-name: ${{ env.REGISTRY }}/${{ steps.version.outputs.image_name }}
           subject-digest: ${{ steps.build_push.outputs.digest }}
           push-to-registry: true
+
+      - name: Publish GitHub Release for version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${{ steps.version.outputs.app_version }}"
+          IMAGE_REF="${{ env.REGISTRY }}/${{ steps.version.outputs.image_name }}:${VERSION}"
+          DIGEST="${{ steps.build_push.outputs.digest }}"
+
+          PRERELEASE_FLAG=""
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          NOTES_FILE="$(mktemp)"
+          printf '%s\n' \
+            "## pizzaschleppa Music ${TAG}" \
+            "" \
+            "### Container Image (linux/amd64)" \
+            "- **Version**: \`${VERSION}\`" \
+            "- **Image**: \`${IMAGE_REF}\`" \
+            "- **Immutable Digest**: \`${{ env.REGISTRY }}/${{ steps.version.outputs.image_name }}@${DIGEST}\`" \
+            "" \
+            "\`\`\`bash" \
+            "docker pull ${IMAGE_REF}" \
+            "\`\`\`" > "$NOTES_FILE"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "$NOTES_FILE" $PRERELEASE_FLAG
+          else
+            gh release create "$TAG" --generate-notes --notes-file "$NOTES_FILE" $PRERELEASE_FLAG
+          fi
+          rm -f "$NOTES_FILE"
