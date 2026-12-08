@@ -1,0 +1,280 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { formatDuration, formatLrcTimestamp, formatTotalRuntime } from './format';
+import { getActiveLyricIndex, parseLyrics } from './lyrics';
+import { computeTasteProfile, generatePersonalizedPlaylists } from './recommendations';
+import type { Album, Collection, Song, User } from '../types';
+
+const sampleAlbums: Album[] = [
+  {
+    id: 'alb-1',
+    title: 'Nachtschicht',
+    artist: 'Klara Vogt',
+    releaseYear: 2025,
+    genre: 'Ambient',
+    coverUrl: '/cover1.jpg',
+    accentHue: '#C83E2B',
+    description: 'Ambient studies',
+    trackOrder: ['s-1', 's-2'],
+  },
+  {
+    id: 'alb-2',
+    title: 'Analog Herz',
+    artist: 'Milo Brenner',
+    releaseYear: 2026,
+    genre: 'Electronic',
+    coverUrl: '/cover2.jpg',
+    accentHue: '#385A7C',
+    description: 'Synth works',
+    trackOrder: ['s-3', 's-4'],
+  },
+];
+
+const sampleSongs: Song[] = [
+  {
+    id: 's-1',
+    title: 'Betonlicht',
+    artist: 'Klara Vogt',
+    albumId: 'alb-1',
+    trackNumber: 1,
+    genre: 'Ambient',
+    moods: ['Ruhig', 'Fokus'],
+    bpm: 84,
+    musicalKey: 'C Minor',
+    durationSec: 195,
+    audioUrl: '/media/s1.wav',
+    lyrics: '[00:02.00]Zeile eins\n[00:10.50]Zeile zwei',
+    explicit: false,
+    playCount: 14,
+    uploadedBy: 'u-admin',
+    createdAt: '2026-01-01T10:00:00Z',
+  },
+  {
+    id: 's-2',
+    title: 'Späte Stunde',
+    artist: 'Klara Vogt',
+    albumId: 'alb-1',
+    trackNumber: 2,
+    genre: 'Ambient',
+    moods: ['Warm', 'Atmosphärisch'],
+    bpm: 90,
+    musicalKey: 'F Major',
+    durationSec: 210,
+    audioUrl: '/media/s2.wav',
+    lyrics: 'Plain text lyric line',
+    explicit: false,
+    playCount: 9,
+    uploadedBy: 'u-admin',
+    createdAt: '2026-01-02T10:00:00Z',
+  },
+  {
+    id: 's-3',
+    title: 'Schaltkreis',
+    artist: 'Milo Brenner',
+    albumId: 'alb-2',
+    trackNumber: 1,
+    genre: 'Electronic',
+    moods: ['Treibend', 'Nachtaktiv'],
+    bpm: 124,
+    musicalKey: 'A Minor',
+    durationSec: 230,
+    audioUrl: '/media/s3.wav',
+    lyrics: '',
+    explicit: false,
+    playCount: 22,
+    uploadedBy: 'u-admin',
+    createdAt: '2026-01-03T10:00:00Z',
+  },
+  {
+    id: 's-4',
+    title: 'Oszillator',
+    artist: 'Milo Brenner',
+    albumId: 'alb-2',
+    trackNumber: 2,
+    genre: 'Electronic',
+    moods: ['Energetisch', 'Groove'],
+    bpm: 128,
+    musicalKey: 'D Minor',
+    durationSec: 185,
+    audioUrl: '/media/s4.wav',
+    lyrics: '',
+    explicit: false,
+    playCount: 6,
+    uploadedBy: 'u-admin',
+    createdAt: '2026-01-04T10:00:00Z',
+  },
+];
+
+const sampleUser: User = {
+  id: 'u-listener',
+  name: 'Ryan Luntzen',
+  email: 'ryan@pizzaschleppa.de',
+  role: 'listener',
+  status: 'active',
+  preferredGenres: ['Ambient'],
+  favoriteSongIds: ['s-1'],
+  playHistory: [{ songId: 's-1', playedAt: '2026-02-01T10:00:00Z', count: 5 }],
+  createdAt: '2026-01-01T09:00:00Z',
+};
+
+const sampleCollections: Collection[] = [
+  {
+    id: 'col-1',
+    ownerId: 'u-listener',
+    name: 'Abendruhe',
+    description: 'Private Fokusliste',
+    isPrivate: true,
+    songIds: ['s-1', 's-2'],
+    createdAt: '2026-01-15T12:00:00Z',
+    updatedAt: '2026-01-15T12:00:00Z',
+  },
+];
+
+test('format utilities format durations, runtimes, and LRC timestamps accurately', () => {
+  assert.equal(formatDuration(0), '0:00');
+  assert.equal(formatDuration(195), '3:15');
+  assert.equal(formatTotalRuntime(600), '10 Min.');
+  assert.equal(formatTotalRuntime(4200), '1 Std. 10 Min.');
+  assert.equal(formatLrcTimestamp(65.42), '[01:05.42]');
+});
+
+test('LRC parser detects synced timestamps and resolves active line by playback time', () => {
+  const synced = parseLyrics('[00:02.00]Zeile eins\n[00:10.50]Zeile zwei');
+  assert.equal(synced.isSynced, true);
+  assert.equal(synced.lines.length, 2);
+  assert.equal(getActiveLyricIndex(synced.lines, 1.0), -1);
+  assert.equal(getActiveLyricIndex(synced.lines, 2.5), 0);
+  assert.equal(getActiveLyricIndex(synced.lines, 11.0), 1);
+
+  const plain = parseLyrics('Erste Zeile\nZweite Zeile');
+  assert.equal(plain.isSynced, false);
+  assert.equal(plain.lines.length, 2);
+});
+
+test('taste profile and personalized playlists prioritize user affinities and exclude favorites from discovery', () => {
+  const profile = computeTasteProfile(sampleUser, sampleSongs, sampleCollections);
+  assert.equal(profile.topGenres[0].genre, 'Ambient');
+  assert.equal(profile.favoriteCount, 1);
+  assert.equal(profile.totalPlays, 5);
+
+  const playlists = generatePersonalizedPlaylists(
+    sampleUser,
+    sampleSongs,
+    sampleAlbums,
+    sampleCollections
+  );
+  assert.equal(playlists.length, 4);
+  assert.equal(playlists[0].title, 'Dein Tagesmix');
+  // Top song in daily mix should be s-1 or s-2 (Ambient affinity)
+  assert.ok(['s-1', 's-2'].includes(playlists[0].songIds[0]));
+
+  const discovery = playlists.find((p) => p.id.startsWith('mix-discovery-'));
+  assert.ok(discovery);
+  // Discovery prioritizes non-favorited songs
+  assert.equal(discovery.songIds.includes('s-1'), false);
+
+  // Distinct covers are selected across mixes when distinct album covers exist
+  const covers = new Set(playlists.map((p) => p.coverUrl));
+  assert.equal(covers.size >= 2, true);
+});
+
+import {
+  countPendingSongRequests,
+  getSongRequestStatusLabel,
+  sortSongRequests,
+  validateSongRequestInput,
+} from './songRequests';
+
+test('song request helpers validate, sort by priority, and format status labels', () => {
+  assert.equal(validateSongRequestInput({ title: '', artist: 'Klara' }), 'Bitte einen Songtitel angeben.');
+  assert.equal(validateSongRequestInput({ title: 'Test', artist: '' }), 'Bitte einen Interpreten angeben.');
+  assert.equal(validateSongRequestInput({ title: 'Test', artist: 'Klara' }), null);
+  assert.equal(getSongRequestStatusLabel('pending'), 'Ausstehend');
+  assert.equal(getSongRequestStatusLabel('uploaded'), 'Hochgeladen');
+
+  const sorted = sortSongRequests([
+    {
+      id: 'r1',
+      requestedById: 'u1',
+      requestedByName: 'Ryan',
+      title: 'Alt',
+      artist: 'A',
+      albumHint: '',
+      genre: 'Indie',
+      referenceUrl: '',
+      note: '',
+      status: 'uploaded',
+      adminNote: '',
+      createdAt: '2026-12-05T10:00:00Z',
+      updatedAt: '2026-12-05T10:00:00Z',
+    },
+    {
+      id: 'r2',
+      requestedById: 'u1',
+      requestedByName: 'Ryan',
+      title: 'Neu',
+      artist: 'B',
+      albumHint: '',
+      genre: 'Ambient',
+      referenceUrl: '',
+      note: '',
+      status: 'pending',
+      adminNote: '',
+      createdAt: '2026-12-06T10:00:00Z',
+      updatedAt: '2026-12-06T10:00:00Z',
+    },
+  ]);
+
+  assert.equal(sorted[0].id, 'r2');
+  assert.equal(countPendingSongRequests(sorted), 1);
+});
+
+import {
+  detectAudioFormat,
+  formatAudioSpec,
+  isLosslessAudioFormat,
+  parseAudioFileBytes,
+  parseFlacMetadata,
+} from './audioMetadata';
+import { encodeFlacFromInt16Mono } from '../server/audioSynth';
+
+test('FLAC encoder & binary parser extract STREAMINFO, duration, and VORBIS_COMMENT tags cleanly', () => {
+  const sampleRateHz = 44100;
+  const seconds = 2;
+  const pcm = new Int16Array(sampleRateHz * seconds);
+  for (let i = 0; i < pcm.length; i++) {
+    pcm[i] = Math.round(Math.sin((2 * Math.PI * 220 * i) / sampleRateHz) * 12000);
+  }
+
+  const flacBytes = encodeFlacFromInt16Mono(pcm, sampleRateHz, {
+    title: 'Frequenztest FLAC',
+    artist: 'Studio Nord',
+    album: 'Testreihe',
+    genre: 'Ambient',
+    bpm: 92,
+  });
+
+  const parsed = parseFlacMetadata(flacBytes);
+  assert.ok(parsed);
+  assert.equal(parsed.format, 'FLAC');
+  assert.equal(parsed.sampleRateHz, 44100);
+  assert.equal(parsed.channels, 1);
+  assert.equal(parsed.bitDepth, 16);
+  assert.equal(parsed.totalSamples, sampleRateHz * seconds);
+  assert.equal(parsed.durationSec, 2);
+  assert.equal(parsed.tags.title, 'Frequenztest FLAC');
+  assert.equal(parsed.tags.artist, 'Studio Nord');
+  assert.equal(parsed.tags.genre, 'Ambient');
+  assert.equal(parsed.tags.bpm, 92);
+
+  assert.equal(detectAudioFormat('track.flac'), 'FLAC');
+  assert.equal(detectAudioFormat('unknown.bin', 'audio/x-flac'), 'FLAC');
+  assert.equal(isLosslessAudioFormat('FLAC'), true);
+  assert.equal(isLosslessAudioFormat('MP3'), false);
+  assert.equal(
+    formatAudioSpec({ audioFormat: 'FLAC', bitDepth: 16, sampleRateHz: 44100 }, true),
+    'FLAC · 16 Bit / 44,1 kHz'
+  );
+  assert.equal(parseAudioFileBytes(flacBytes, 'probe.bin').format, 'FLAC');
+});
+

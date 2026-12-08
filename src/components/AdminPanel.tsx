@@ -1,0 +1,1972 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  CheckCircle2,
+  Clock,
+  Clock3,
+  Disc3,
+  ExternalLink,
+  FileAudio,
+  Inbox,
+  MessageSquareQuote,
+  Music2,
+  Pencil,
+  Play,
+  Plus,
+  Save,
+  Shield,
+  Trash2,
+  Upload,
+  UserPlus,
+  Users,
+  X,
+  XCircle,
+} from 'lucide-react';
+import type {
+  Album,
+  BootstrapPayload,
+  Song,
+  SongRequest,
+  SongRequestStatus,
+  User,
+  UserRole,
+} from '../types';
+import {
+  detectAudioFormat,
+  formatAudioSpec,
+  parseAudioFileBytes,
+} from '../utils/audioMetadata';
+import { formatDuration, formatLrcTimestamp } from '../utils/format';
+import { parseLyrics } from '../utils/lyrics';
+import { computeTasteProfile } from '../utils/recommendations';
+import {
+  countPendingSongRequests,
+  getSongRequestStatusLabel,
+  sortSongRequests,
+} from '../utils/songRequests';
+import * as api from '../api/client';
+import { ArtworkCover } from './ArtworkCover';
+
+type AdminTab = 'songs' | 'requests' | 'albums' | 'lyrics' | 'users';
+
+interface AdminPanelProps {
+  data: BootstrapPayload;
+  currentSongId: string | null;
+  isPlaying: boolean;
+  currentTime: number;
+  onDataUpdated: (next: BootstrapPayload) => void;
+  onPlaySong: (song: Song, queue?: Song[]) => void;
+}
+
+const STUDIO_COVERS = [
+  { label: 'Nachtschicht (Beton)', url: '/src/assets/images/album_nachtschicht_1796664410826.jpg' },
+  { label: 'Kaltes Licht (Glas)', url: '/src/assets/images/album_kaltes_licht_1796664411756.jpg' },
+  { label: 'Analog Herz (VU-Meter)', url: '/src/assets/images/album_analog_herz_1796664411393.jpg' },
+  { label: 'Stadtregen (Blaue Stunde)', url: '/src/assets/images/album_stadtregen_1796664412176.jpg' },
+  { label: 'Sommerstudio (Leinen)', url: '/src/assets/images/album_sommerstudio_1796664412642.jpg' },
+];
+
+export const AdminPanel: React.FC<AdminPanelProps> = ({
+  data,
+  currentSongId,
+  isPlaying,
+  currentTime,
+  onDataUpdated,
+  onPlaySong,
+}) => {
+  const [activeTab, setActiveTab] = useState<AdminTab>('songs');
+  const [bannerMessage, setBannerMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const albumById = useMemo(() => new Map(data.albums.map((a) => [a.id, a])), [data.albums]);
+
+  // --- TAB 1: SONGS & UPLOAD ---
+  const [songSearch, setSongSearch] = useState('');
+  const [showUploadModal, setShowUploadModal] = useState(false);
+  const [uploadTitle, setUploadTitle] = useState('');
+  const [uploadArtist, setUploadArtist] = useState('');
+  const [uploadAlbumId, setUploadAlbumId] = useState(data.albums[0]?.id ?? '');
+  const [uploadGenre, setUploadGenre] = useState('Ambient');
+  const [uploadMoods, setUploadMoods] = useState('Ruhig, Fokus');
+  const [uploadBpm, setUploadBpm] = useState('104');
+  const [uploadKey, setUploadKey] = useState('C Moll');
+  const [uploadSynthStyle, setUploadSynthStyle] = useState<'ambient' | 'electronic' | 'acoustic' | 'indie'>('indie');
+  const [uploadLyrics, setUploadLyrics] = useState('');
+  const [uploadAudioFile, setUploadAudioFile] = useState<File | null>(null);
+  const [uploadDurationSec, setUploadDurationSec] = useState<number | null>(null);
+  const [uploadDetectedSpec, setUploadDetectedSpec] = useState<string | null>(null);
+  const [uploadRequestId, setUploadRequestId] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+
+  const [editingSong, setEditingSong] = useState<Song | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editArtist, setEditArtist] = useState('');
+  const [editAlbumId, setEditAlbumId] = useState('');
+  const [editGenre, setEditGenre] = useState('');
+  const [editBpm, setEditBpm] = useState('100');
+  const [editKey, setEditKey] = useState('');
+  const [editMoods, setEditMoods] = useState('');
+
+  const filteredSongs = useMemo(() => {
+    const q = songSearch.trim().toLowerCase();
+    if (!q) return data.songs;
+    return data.songs.filter(
+      (s) =>
+        s.title.toLowerCase().includes(q) ||
+        s.artist.toLowerCase().includes(q) ||
+        s.genre.toLowerCase().includes(q) ||
+        (s.audioFormat || '').toLowerCase().includes(q)
+    );
+  }, [data.songs, songSearch]);
+
+  const handleAudioFileSelect = async (file: File | null) => {
+    setUploadAudioFile(file);
+    setUploadDurationSec(null);
+    setUploadDetectedSpec(null);
+    if (!file) return;
+
+    try {
+      const slice = file.slice(0, 524288);
+      const buffer = await slice.arrayBuffer();
+      const parsed = parseAudioFileBytes(new Uint8Array(buffer), file.name, file.type);
+
+      if (parsed.tags.title && !uploadTitle.trim()) {
+        setUploadTitle(parsed.tags.title);
+      }
+      if (parsed.tags.artist && !uploadArtist.trim()) {
+        setUploadArtist(parsed.tags.artist);
+      }
+      if (parsed.tags.genre && (!uploadGenre.trim() || uploadGenre === 'Ambient')) {
+        setUploadGenre(parsed.tags.genre);
+      }
+      if (parsed.tags.bpm && uploadBpm === '104') {
+        setUploadBpm(String(parsed.tags.bpm));
+      }
+
+      let resolvedDuration = parsed.durationSec ?? null;
+      if (!resolvedDuration && typeof document !== 'undefined') {
+        resolvedDuration = await new Promise<number | null>((resolve) => {
+          const objectUrl = URL.createObjectURL(file);
+          const probe = new Audio();
+          const timer = window.setTimeout(() => {
+            URL.revokeObjectURL(objectUrl);
+            resolve(null);
+          }, 1500);
+          probe.preload = 'metadata';
+          probe.onloadedmetadata = () => {
+            window.clearTimeout(timer);
+            const dur =
+              Number.isFinite(probe.duration) && probe.duration > 0
+                ? Math.max(1, Math.round(probe.duration))
+                : null;
+            URL.revokeObjectURL(objectUrl);
+            resolve(dur);
+          };
+          probe.onerror = () => {
+            window.clearTimeout(timer);
+            URL.revokeObjectURL(objectUrl);
+            resolve(null);
+          };
+          probe.src = objectUrl;
+        });
+      }
+
+      setUploadDurationSec(resolvedDuration);
+      const baseSpec = formatAudioSpec(
+        {
+          audioFormat: parsed.format,
+          bitDepth: parsed.bitDepth,
+          sampleRateHz: parsed.sampleRateHz,
+          audioUrl: file.name,
+        },
+        true
+      );
+      setUploadDetectedSpec(
+        resolvedDuration ? `${baseSpec} · ${formatDuration(resolvedDuration)}` : baseSpec
+      );
+    } catch {
+      setUploadDetectedSpec(detectAudioFormat(file.name, file.type));
+    }
+  };
+
+  const handleUploadSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!uploadTitle.trim() || !uploadArtist.trim() || !uploadGenre.trim()) {
+      setBannerMessage({ type: 'err', text: 'Bitte Titel, Interpret und Genre vollständig angeben.' });
+      return;
+    }
+    setUploading(true);
+    setBannerMessage(null);
+    try {
+      const fd = new FormData();
+      fd.append('title', uploadTitle.trim());
+      fd.append('artist', uploadArtist.trim());
+      fd.append('albumId', uploadAlbumId || data.albums[0]?.id || '');
+      fd.append('genre', uploadGenre.trim());
+      fd.append('moods', uploadMoods);
+      fd.append('bpm', uploadBpm);
+      fd.append('musicalKey', uploadKey);
+      fd.append('lyrics', uploadLyrics);
+      fd.append('synthStyle', uploadSynthStyle);
+      fd.append('uploadedBy', data.currentUser.id);
+      if (uploadDurationSec && uploadDurationSec > 0) {
+        fd.append('durationSec', String(uploadDurationSec));
+      }
+      if (uploadRequestId) {
+        fd.append('requestId', uploadRequestId);
+      }
+      if (uploadAudioFile) {
+        fd.append('audioFile', uploadAudioFile);
+      }
+
+      const res = await api.uploadSong(fd);
+      onDataUpdated(res.bootstrap);
+      setUploadTitle('');
+      setUploadArtist('');
+      setUploadLyrics('');
+      setUploadAudioFile(null);
+      setUploadDurationSec(null);
+      setUploadDetectedSpec(null);
+      setUploadRequestId(null);
+      setShowUploadModal(false);
+      setBannerMessage({
+        type: 'ok',
+        text: `Titel „${res.song.title}“ (${res.song.audioFormat ?? 'Audio'}) erfolgreich hochgeladen.`,
+      });
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Upload fehlgeschlagen.',
+      });
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const openEditSong = (song: Song) => {
+    setEditingSong(song);
+    setEditTitle(song.title);
+    setEditArtist(song.artist);
+    setEditAlbumId(song.albumId);
+    setEditGenre(song.genre);
+    setEditBpm(String(song.bpm));
+    setEditKey(song.musicalKey);
+    setEditMoods(song.moods.join(', '));
+  };
+
+  const handleSaveSongEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingSong) return;
+    try {
+      const res = await api.updateSong(editingSong.id, {
+        title: editTitle,
+        artist: editArtist,
+        albumId: editAlbumId,
+        genre: editGenre,
+        bpm: Number.parseInt(editBpm, 10) || 100,
+        musicalKey: editKey,
+        moods: editMoods
+          .split(',')
+          .map((m) => m.trim())
+          .filter(Boolean),
+        actorId: data.currentUser.id,
+      });
+      onDataUpdated(res.bootstrap);
+      setEditingSong(null);
+      setBannerMessage({ type: 'ok', text: `Titel „${res.song.title}“ aktualisiert.` });
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Aktualisierung fehlgeschlagen.',
+      });
+    }
+  };
+
+  // --- TAB 2: ALBUMS ---
+  const [selectedAlbumId, setSelectedAlbumId] = useState<string>(data.albums[0]?.id ?? '');
+  const [showAlbumForm, setShowAlbumForm] = useState(false);
+  const [newAlbTitle, setNewAlbTitle] = useState('');
+  const [newAlbArtist, setNewAlbArtist] = useState('');
+  const [newAlbYear, setNewAlbYear] = useState('2026');
+  const [newAlbGenre, setNewAlbGenre] = useState('Ambient');
+  const [newAlbDesc, setNewAlbDesc] = useState('');
+  const [newAlbCoverUrl, setNewAlbCoverUrl] = useState(STUDIO_COVERS[0].url);
+  const [newAlbCoverFile, setNewAlbCoverFile] = useState<File | null>(null);
+
+  const activeAlbum: Album | null =
+    data.albums.find((a) => a.id === selectedAlbumId) ?? data.albums[0] ?? null;
+
+  const activeAlbumSongs = useMemo(() => {
+    if (!activeAlbum) return [];
+    const albumSongs = data.songs.filter((s) => s.albumId === activeAlbum.id);
+    const orderIdx = new Map(activeAlbum.trackOrder.map((id, idx) => [id, idx]));
+    return albumSongs.sort(
+      (a, b) => (orderIdx.get(a.id) ?? a.trackNumber) - (orderIdx.get(b.id) ?? b.trackNumber)
+    );
+  }, [activeAlbum, data.songs]);
+
+  const handleCreateAlbum = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newAlbTitle.trim() || !newAlbArtist.trim()) {
+      setBannerMessage({ type: 'err', text: 'Bitte Albumtitel und Interpret angeben.' });
+      return;
+    }
+    try {
+      const fd = new FormData();
+      fd.append('title', newAlbTitle.trim());
+      fd.append('artist', newAlbArtist.trim());
+      fd.append('releaseYear', newAlbYear);
+      fd.append('genre', newAlbGenre);
+      fd.append('description', newAlbDesc.trim());
+      fd.append('coverUrl', newAlbCoverUrl);
+      fd.append('actorId', data.currentUser.id);
+      if (newAlbCoverFile) fd.append('coverFile', newAlbCoverFile);
+
+      const res = await api.createAlbum(fd);
+      onDataUpdated(res.bootstrap);
+      setSelectedAlbumId(res.album.id);
+      setShowAlbumForm(false);
+      setNewAlbTitle('');
+      setNewAlbArtist('');
+      setNewAlbDesc('');
+      setNewAlbCoverFile(null);
+      setBannerMessage({ type: 'ok', text: `Album „${res.album.title}“ angelegt.` });
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Album konnte nicht angelegt werden.',
+      });
+    }
+  };
+
+  const handleMoveTrack = async (album: Album, songId: string, direction: -1 | 1) => {
+    const ids = activeAlbumSongs.map((s) => s.id);
+    const idx = ids.indexOf(songId);
+    const swapIdx = idx + direction;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= ids.length) return;
+    const nextOrder = [...ids];
+    [nextOrder[idx], nextOrder[swapIdx]] = [nextOrder[swapIdx], nextOrder[idx]];
+
+    const res = await api.updateAlbum(album.id, {
+      trackOrder: nextOrder,
+      actorId: data.currentUser.id,
+    });
+    onDataUpdated(res.bootstrap);
+    setBannerMessage({ type: 'ok', text: `Titelreihenfolge für „${album.title}“ gespeichert.` });
+  };
+
+  // --- TAB 3: LYRICS EDITOR ---
+  const [lyricsSongId, setLyricsSongId] = useState<string>(data.songs[0]?.id ?? '');
+  const activeLyricsSong = data.songs.find((s) => s.id === lyricsSongId) ?? data.songs[0] ?? null;
+  const [lyricsDraft, setLyricsDraft] = useState<string>(activeLyricsSong?.lyrics ?? '');
+  const lyricsTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const selectLyricsSong = (song: Song) => {
+    setLyricsSongId(song.id);
+    setLyricsDraft(song.lyrics);
+  };
+
+  const handleInsertTimestamp = () => {
+    const stamp = `${formatLrcTimestamp(currentTime)} `;
+    const el = lyricsTextareaRef.current;
+    if (!el) {
+      setLyricsDraft((prev) => (prev ? `${prev}\n${stamp}` : stamp));
+      return;
+    }
+    const start = el.selectionStart ?? lyricsDraft.length;
+    const end = el.selectionEnd ?? lyricsDraft.length;
+    const updated = lyricsDraft.slice(0, start) + stamp + lyricsDraft.slice(end);
+    setLyricsDraft(updated);
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(start + stamp.length, start + stamp.length);
+    });
+  };
+
+  const handleSaveLyrics = async () => {
+    if (!activeLyricsSong) return;
+    try {
+      const res = await api.updateSongLyrics(activeLyricsSong.id, lyricsDraft, data.currentUser.id);
+      onDataUpdated(res.bootstrap);
+      setBannerMessage({ type: 'ok', text: `Lyrics für „${activeLyricsSong.title}“ gespeichert.` });
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Lyrics konnten nicht gespeichert werden.',
+      });
+    }
+  };
+
+  const parsedDraftPreview = useMemo(() => parseLyrics(lyricsDraft), [lyricsDraft]);
+
+  // --- TAB 4: USERS ---
+  const [userSearch, setUserSearch] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState<'all' | UserRole>('all');
+  const [showNewUserForm, setShowNewUserForm] = useState(false);
+  const [newUserName, setNewUserName] = useState('');
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserRole, setNewUserRole] = useState<UserRole>('listener');
+  const [newUserGenres, setNewUserGenres] = useState('Ambient, Indie');
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return data.users.filter((u) => {
+      if (userRoleFilter !== 'all' && u.role !== userRoleFilter) return false;
+      if (!q) return true;
+      return u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
+    });
+  }, [data.users, userRoleFilter, userSearch]);
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newUserName.trim() || !newUserEmail.trim()) {
+      setBannerMessage({ type: 'err', text: 'Name und E-Mail-Adresse sind erforderlich.' });
+      return;
+    }
+    try {
+      const res = await api.createUser({
+        name: newUserName.trim(),
+        email: newUserEmail.trim(),
+        role: newUserRole,
+        preferredGenres: newUserGenres
+          .split(',')
+          .map((g) => g.trim())
+          .filter(Boolean),
+        actorId: data.currentUser.id,
+      });
+      onDataUpdated(res.bootstrap);
+      setNewUserName('');
+      setNewUserEmail('');
+      setShowNewUserForm(false);
+      setBannerMessage({ type: 'ok', text: `Konto für ${res.user.name} erstellt.` });
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Nutzer konnte nicht angelegt werden.',
+      });
+    }
+  };
+
+  const handleToggleUserRole = async (user: User) => {
+    try {
+      const nextRole: UserRole = user.role === 'admin' ? 'listener' : 'admin';
+      const res = await api.updateUser(user.id, { role: nextRole, actorId: data.currentUser.id });
+      onDataUpdated(res.bootstrap);
+      setBannerMessage({
+        type: 'ok',
+        text: `Rolle für ${user.name} auf ${nextRole === 'admin' ? 'Administrator' : 'Hörer'} geändert.`,
+      });
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Rollenänderung nicht möglich.',
+      });
+    }
+  };
+
+  const handleToggleUserStatus = async (user: User) => {
+    try {
+      const nextStatus = user.status === 'active' ? 'suspended' : 'active';
+      const res = await api.updateUser(user.id, { status: nextStatus, actorId: data.currentUser.id });
+      onDataUpdated(res.bootstrap);
+      setBannerMessage({
+        type: 'ok',
+        text: `${user.name} wurde ${nextStatus === 'active' ? 'aktiviert' : 'deaktiviert'}.`,
+      });
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Statusänderung nicht möglich.',
+      });
+    }
+  };
+
+  // --- TAB 5: SONG REQUESTS ---
+  const [requestStatusFilter, setRequestStatusFilter] = useState<'all' | SongRequestStatus>('all');
+  const [requestSearch, setRequestSearch] = useState('');
+
+  const userById = useMemo(() => new Map(data.users.map((u) => [u.id, u])), [data.users]);
+  const pendingRequestsCount = useMemo(
+    () => countPendingSongRequests(data.songRequests),
+    [data.songRequests]
+  );
+
+  const filteredRequests = useMemo(() => {
+    const q = requestSearch.trim().toLowerCase();
+    const sorted = sortSongRequests(data.songRequests);
+    return sorted.filter((req) => {
+      if (requestStatusFilter !== 'all' && req.status !== requestStatusFilter) return false;
+      if (!q) return true;
+      const requester = userById.get(req.requestedById)?.name.toLowerCase() ?? '';
+      return (
+        req.title.toLowerCase().includes(q) ||
+        req.artist.toLowerCase().includes(q) ||
+        req.genre.toLowerCase().includes(q) ||
+        requester.includes(q)
+      );
+    });
+  }, [data.songRequests, requestSearch, requestStatusFilter, userById]);
+
+  const handleUpdateRequestStatus = async (
+    reqItem: SongRequest,
+    status: SongRequestStatus,
+    adminNote?: string
+  ) => {
+    try {
+      const res = await api.updateSongRequest(reqItem.id, {
+        status,
+        adminNote,
+        actorId: data.currentUser.id,
+      });
+      onDataUpdated(res.bootstrap);
+      setBannerMessage({
+        type: 'ok',
+        text: `Anfrage „${reqItem.title}“ auf „${getSongRequestStatusLabel(status)}“ gesetzt.`,
+      });
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Status konnte nicht aktualisiert werden.',
+      });
+    }
+  };
+
+  const openUploadFromRequest = (reqItem: SongRequest) => {
+    setUploadTitle(reqItem.title);
+    setUploadArtist(reqItem.artist);
+    setUploadGenre(reqItem.genre || 'Ambient');
+    setUploadRequestId(reqItem.id);
+    setShowUploadModal(true);
+  };
+
+  const tabLabels: Record<AdminTab, string> = {
+    songs: 'Titel & Upload',
+    requests: 'Song-Anfragen',
+    albums: 'Alben konfigurieren',
+    lyrics: 'Lyrics-Editor',
+    users: 'Nutzerverwaltung',
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Admin Workspace Header + Breadcrumb */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-[var(--md-outline)]">
+        <div className="space-y-1">
+          <p className="text-xs font-medium text-[var(--md-on-surface-variant)]">
+            Admin-Studio / {tabLabels[activeTab]}
+          </p>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[var(--md-on-surface)]">
+            {tabLabels[activeTab]}
+          </h1>
+        </div>
+
+        <div className="flex items-center gap-3 shrink-0">
+          {activeTab === 'songs' && (
+            <button
+              type="button"
+              onClick={() => {
+                setUploadRequestId(null);
+                setShowUploadModal(true);
+              }}
+              className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92 whitespace-nowrap shrink-0"
+            >
+              <Upload className="w-4 h-4" />
+              <span>Titel hochladen</span>
+            </button>
+          )}
+          {activeTab === 'requests' && (
+            <span className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)]">
+              {pendingRequestsCount} offen · {data.songRequests.length} gesamt
+            </span>
+          )}
+          {activeTab === 'albums' && (
+            <button
+              type="button"
+              onClick={() => setShowAlbumForm((v) => !v)}
+              className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92 whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Neues Album</span>
+            </button>
+          )}
+          {activeTab === 'lyrics' && activeLyricsSong && (
+            <button
+              type="button"
+              onClick={handleSaveLyrics}
+              className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92 whitespace-nowrap shrink-0"
+            >
+              <Save className="w-4 h-4" />
+              <span>Lyrics speichern</span>
+            </button>
+          )}
+          {activeTab === 'users' && (
+            <button
+              type="button"
+              onClick={() => setShowNewUserForm((v) => !v)}
+              className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92 whitespace-nowrap shrink-0"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>Nutzer anlegen</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Feedback Banner */}
+      {bannerMessage && (
+        <div
+          role="status"
+          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-2xl text-sm border ${
+            bannerMessage.type === 'ok'
+              ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-800 dark:text-emerald-300'
+              : 'bg-red-500/10 border-red-500/25 text-red-700 dark:text-red-300'
+          }`}
+        >
+          <span>{bannerMessage.text}</span>
+          <button
+            type="button"
+            onClick={() => setBannerMessage(null)}
+            aria-label="Meldung schließen"
+            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full hover:bg-black/5"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Spotify-inspired Single-Column Workspace with Horizontal Section Tabs */}
+      <div className="space-y-6">
+        <nav
+          aria-label="Admin Bereiche"
+          className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1"
+        >
+          {(
+            [
+              { id: 'songs', label: 'Titel & Upload', icon: Music2, count: data.songs.length },
+              { id: 'requests', label: 'Anfragen', icon: Inbox, count: pendingRequestsCount },
+              { id: 'albums', label: 'Alben', icon: Disc3, count: data.albums.length },
+              { id: 'lyrics', label: 'Lyrics-Editor', icon: MessageSquareQuote },
+              { id: 'users', label: 'Nutzer', icon: Users, count: data.users.length },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`inline-flex items-center gap-2 min-h-[40px] px-4 py-2 rounded-full text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-[var(--md-on-surface)] text-[var(--md-canvas)]'
+                    : 'bg-[var(--md-surface-container)] text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] hover:text-[var(--md-on-surface)]'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{item.label}</span>
+                {'count' in item && typeof item.count === 'number' && (
+                  <span className="font-mono-tabular text-xs opacity-75">{item.count}</span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Main Admin Content Area */}
+        <div className="min-w-0 space-y-6">
+          {/* TAB 1: SONGS TABLE */}
+          {activeTab === 'songs' && (
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <input
+                  type="search"
+                  value={songSearch}
+                  onChange={(e) => setSongSearch(e.target.value)}
+                  placeholder="Titel, Interpret oder Genre filtern..."
+                  aria-label="Admin Titelliste filtern"
+                  className="w-full sm:max-w-sm min-h-[44px] px-4 rounded-full bg-[var(--md-surface-container)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
+                />
+                <span className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)]">
+                  {filteredSongs.length} von {data.songs.length} Titeln
+                </span>
+              </div>
+
+              <div className="overflow-x-auto rounded-lg border border-[var(--md-outline)] bg-[var(--md-surface-container-low)]">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-[var(--md-outline)] bg-[var(--md-surface-container)] text-xs font-medium text-[var(--md-on-surface-variant)]">
+                      <th className="py-3 pl-4 pr-2">Titel</th>
+                      <th className="hidden md:table-cell py-3 px-2.5">Album</th>
+                      <th className="hidden lg:table-cell py-3 px-2.5">Genre</th>
+                      <th className="hidden sm:table-cell py-3 px-2.5">Format</th>
+                      <th className="hidden xl:table-cell py-3 px-2 text-right">BPM</th>
+                      <th className="hidden sm:table-cell py-3 px-2 text-right">Dauer</th>
+                      <th className="hidden lg:table-cell py-3 px-2 text-right">Plays</th>
+                      <th className="py-3 pl-2 pr-4 text-right">Aktionen</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--md-outline)]">
+                    {filteredSongs.map((song) => {
+                      const alb = albumById.get(song.albumId);
+                      const activePlay = currentSongId === song.id && isPlaying;
+                      const songFmt = song.audioFormat || detectAudioFormat(song.audioUrl);
+                      const specDetail = formatAudioSpec(song, true);
+                      const specTechOnly = specDetail.includes('·')
+                        ? specDetail.split('·').slice(1).join('·').trim()
+                        : '';
+                      return (
+                        <tr
+                          key={song.id}
+                          className="hover:bg-[var(--md-surface-container-high)]/60 transition-colors"
+                        >
+                          <td className="py-2.5 pl-4 pr-2">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <ArtworkCover
+                                src={song.coverUrl || alb?.coverUrl}
+                                alt={song.title}
+                                accentHue={alb?.accentHue}
+                                size="xs"
+                              />
+                              <div className="min-w-0">
+                                <p className="font-medium text-[var(--md-on-surface)] truncate max-w-[145px] sm:max-w-[200px]">
+                                  {song.title}
+                                </p>
+                                <p className="text-xs text-[var(--md-on-surface-variant)] truncate max-w-[145px] sm:max-w-[200px]">
+                                  {song.artist}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="hidden md:table-cell py-2.5 px-2.5 text-xs text-[var(--md-on-surface-variant)] whitespace-nowrap">
+                            {alb?.title ?? '—'}
+                          </td>
+                          <td className="hidden lg:table-cell py-2.5 px-2.5 text-xs text-[var(--md-on-surface)] whitespace-nowrap">
+                            {song.genre}
+                          </td>
+                          <td className="hidden sm:table-cell py-2.5 px-2.5 font-mono-tabular whitespace-nowrap">
+                            <div
+                              className={`text-xs ${
+                                songFmt === 'FLAC'
+                                  ? 'text-[var(--md-primary-text)] font-medium'
+                                  : 'text-[var(--md-on-surface-variant)]'
+                              }`}
+                            >
+                              {songFmt}
+                            </div>
+                            {specTechOnly && (
+                              <div className="text-[11px] text-[var(--md-on-surface-variant)]">
+                                {specTechOnly}
+                              </div>
+                            )}
+                          </td>
+                          <td className="hidden xl:table-cell py-2.5 px-2 text-right font-mono-tabular text-xs text-[var(--md-on-surface-variant)]">
+                            {song.bpm}
+                          </td>
+                          <td className="hidden sm:table-cell py-2.5 px-2 text-right font-mono-tabular text-xs text-[var(--md-on-surface-variant)]">
+                            {formatDuration(song.durationSec)}
+                          </td>
+                          <td className="hidden lg:table-cell py-2.5 px-2 text-right font-mono-tabular text-xs text-[var(--md-on-surface)]">
+                            {song.playCount}
+                          </td>
+                          <td className="py-2.5 pl-2 pr-3 text-right">
+                            <div className="inline-flex items-center gap-0.5">
+                              <button
+                                type="button"
+                                onClick={() => onPlaySong(song, filteredSongs)}
+                                aria-label={`Vorschau abspielen: ${song.title}`}
+                                className={`min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg transition-colors ${
+                                  activePlay
+                                    ? 'bg-[var(--md-primary)] text-white'
+                                    : 'text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)]'
+                                }`}
+                              >
+                                <Play className="w-4 h-4 fill-current" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditSong(song)}
+                                aria-label={`Titel bearbeiten: ${song.title}`}
+                                className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)]"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveTab('lyrics');
+                                  selectLyricsSong(song);
+                                }}
+                                aria-label={`Lyrics bearbeiten: ${song.title}`}
+                                className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)]"
+                              >
+                                <MessageSquareQuote className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const next = await api.deleteSong(song.id, data.currentUser.id);
+                                  onDataUpdated(next);
+                                  setBannerMessage({ type: 'ok', text: `Titel „${song.title}“ gelöscht.` });
+                                }}
+                                aria-label={`Titel löschen: ${song.title}`}
+                                className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[var(--md-on-surface-variant)] hover:bg-red-500/10 hover:text-red-600"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 5: SONG REQUESTS OVERVIEW */}
+          {activeTab === 'requests' && (
+            <div className="space-y-4">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <input
+                  type="search"
+                  value={requestSearch}
+                  onChange={(e) => setRequestSearch(e.target.value)}
+                  placeholder="Titel, Interpret, Genre oder Nutzer suchen..."
+                  aria-label="Song-Anfragen filtern"
+                  className="w-full md:max-w-sm min-h-[44px] px-4 rounded-full bg-[var(--md-surface-container)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
+                />
+
+                <div className="flex items-center gap-1 p-1 bg-[var(--md-surface-container)] rounded-full overflow-x-auto no-scrollbar self-start">
+                  {(
+                    [
+                      { id: 'all', label: 'Alle' },
+                      { id: 'pending', label: 'Ausstehend' },
+                      { id: 'approved', label: 'Freigegeben' },
+                      { id: 'uploaded', label: 'Hochgeladen' },
+                      { id: 'rejected', label: 'Abgelehnt' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setRequestStatusFilter(f.id)}
+                      className={`min-h-[36px] px-3.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        requestStatusFilter === f.id
+                          ? 'bg-[var(--md-on-surface)] text-[var(--md-canvas)] shadow-sm'
+                          : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredRequests.length === 0 ? (
+                <div className="py-12 px-6 text-center rounded-lg border border-[var(--md-outline)] bg-[var(--md-surface-container-low)] text-sm text-[var(--md-on-surface-variant)]">
+                  Keine passenden Song-Anfragen gefunden.
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-lg border border-[var(--md-outline)] bg-[var(--md-surface-container-low)]">
+                  <table className="w-full text-left border-collapse text-sm">
+                    <thead>
+                      <tr className="border-b border-[var(--md-outline)] bg-[var(--md-surface-container)] text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        <th className="py-3 px-4">Gewünschter Titel</th>
+                        <th className="hidden md:table-cell py-3 px-3">Angefragt von</th>
+                        <th className="hidden sm:table-cell py-3 px-3">Status</th>
+                        <th className="py-3 px-4 text-right">Aktionen</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--md-outline)]">
+                      {filteredRequests.map((reqItem) => {
+                        const requester = userById.get(reqItem.requestedById);
+                        const StatusIcon =
+                          reqItem.status === 'pending'
+                            ? Clock3
+                            : reqItem.status === 'rejected'
+                              ? XCircle
+                              : CheckCircle2;
+                        const statusColorClass =
+                          reqItem.status === 'rejected'
+                            ? 'text-red-500 dark:text-red-400'
+                            : reqItem.status === 'uploaded'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-[var(--md-primary-text)]';
+                        const formattedDate = new Date(reqItem.createdAt).toLocaleDateString('de-DE', {
+                          day: '2-digit',
+                          month: '2-digit',
+                          year: '2-digit',
+                        });
+
+                        return (
+                          <tr
+                            key={reqItem.id}
+                            className="hover:bg-[var(--md-surface-container-low)]/60 transition-colors"
+                          >
+                            <td className="py-3 px-4 max-w-[300px]">
+                              <p className="font-medium text-[var(--md-on-surface)]">
+                                {reqItem.title}
+                              </p>
+                              <p className="text-xs text-[var(--md-on-surface-variant)]">
+                                {reqItem.artist}
+                                {reqItem.albumHint ? ` · ${reqItem.albumHint}` : ''}
+                              </p>
+                              {reqItem.note && (
+                                <p className="text-xs text-[var(--md-on-surface-variant)] mt-1 opacity-85 line-clamp-2">
+                                  „{reqItem.note}“
+                                </p>
+                              )}
+                              {reqItem.referenceUrl && (
+                                <a
+                                  href={reqItem.referenceUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 text-xs text-[var(--md-primary-text)] hover:underline mt-1"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  <span>Referenz öffnen</span>
+                                </a>
+                              )}
+                            </td>
+                            <td className="hidden md:table-cell py-3 px-3 text-xs text-[var(--md-on-surface-variant)] whitespace-nowrap">
+                              <p className="font-medium text-[var(--md-on-surface)]">
+                                {requester?.name ?? 'Unbekannt'}
+                              </p>
+                              <p className="font-mono-tabular mt-0.5">
+                                {reqItem.genre || '—'} · {formattedDate}
+                              </p>
+                            </td>
+                            <td className="hidden sm:table-cell py-3 px-3 text-xs whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--md-on-surface)]">
+                                <StatusIcon className={`w-3.5 h-3.5 shrink-0 ${statusColorClass}`} />
+                                <span>{getSongRequestStatusLabel(reqItem.status)}</span>
+                              </span>
+                              {reqItem.adminNote && (
+                                <p className="text-[11px] text-[var(--md-on-surface-variant)] mt-0.5 max-w-[160px] truncate">
+                                  {reqItem.adminNote}
+                                </p>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                {reqItem.status !== 'uploaded' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openUploadFromRequest(reqItem)}
+                                    aria-label={`Direkt hochladen: ${reqItem.title}`}
+                                    className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-[var(--md-primary)] text-white text-xs font-medium hover:opacity-92"
+                                  >
+                                    <Upload className="w-3.5 h-3.5" />
+                                    <span>Hochladen</span>
+                                  </button>
+                                )}
+                                {reqItem.status === 'pending' && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleUpdateRequestStatus(
+                                        reqItem,
+                                        'approved',
+                                        'Für Katalog-Upload vorgemerkt'
+                                      )
+                                    }
+                                    title="Anfrage freigeben"
+                                    aria-label={`Anfrage freigeben: ${reqItem.title}`}
+                                    className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container)] text-[var(--md-primary-text)]"
+                                  >
+                                    <Check className="w-4 h-4" />
+                                  </button>
+                                )}
+                                {reqItem.status !== 'rejected' && reqItem.status !== 'uploaded' && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleUpdateRequestStatus(
+                                        reqItem,
+                                        'rejected',
+                                        'Aktuell nicht im lizenzierten Bestand'
+                                      )
+                                    }
+                                    title="Anfrage ablehnen"
+                                    aria-label={`Anfrage ablehnen: ${reqItem.title}`}
+                                    className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg bg-[var(--md-surface-container-low)] hover:bg-red-500/10 hover:text-red-500 text-[var(--md-on-surface-variant)]"
+                                  >
+                                    <X className="w-4 h-4" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const next = await api.deleteSongRequest(
+                                      reqItem.id,
+                                      data.currentUser.id
+                                    );
+                                    onDataUpdated(next);
+                                    setBannerMessage({
+                                      type: 'ok',
+                                      text: `Anfrage „${reqItem.title}“ gelöscht.`,
+                                    });
+                                  }}
+                                  title="Anfrage löschen"
+                                  aria-label={`Anfrage löschen: ${reqItem.title}`}
+                                  className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-[var(--md-on-surface-variant)] hover:bg-red-500/10 hover:text-red-500"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 2: ALBUMS CONFIG */}
+          {activeTab === 'albums' && (
+            <div className="space-y-6">
+              {showAlbumForm && (
+                <form
+                  onSubmit={handleCreateAlbum}
+                  className="p-6 rounded-2xl border border-[var(--md-outline)] bg-[var(--md-surface-container-low)] space-y-4"
+                >
+                  <h2 className="font-display text-base font-semibold text-[var(--md-on-surface)]">
+                    Neues Album konfigurieren
+                  </h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div className="space-y-1">
+                      <label htmlFor="alb-title" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Albumtitel
+                      </label>
+                      <input
+                        id="alb-title"
+                        type="text"
+                        value={newAlbTitle}
+                        onChange={(e) => setNewAlbTitle(e.target.value)}
+                        placeholder="z. B. Spätwerk"
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="alb-artist" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Interpret
+                      </label>
+                      <input
+                        id="alb-artist"
+                        type="text"
+                        value={newAlbArtist}
+                        onChange={(e) => setNewAlbArtist(e.target.value)}
+                        placeholder="Künstlername"
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="alb-genre" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Genre
+                      </label>
+                      <input
+                        id="alb-genre"
+                        type="text"
+                        value={newAlbGenre}
+                        onChange={(e) => setNewAlbGenre(e.target.value)}
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="alb-year" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Erscheinungsjahr
+                      </label>
+                      <input
+                        id="alb-year"
+                        type="number"
+                        value={newAlbYear}
+                        onChange={(e) => setNewAlbYear(e.target.value)}
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm font-mono-tabular"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-1">
+                      <label htmlFor="alb-cover-preset" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Studio-Cover auswählen
+                      </label>
+                      <select
+                        id="alb-cover-preset"
+                        value={newAlbCoverUrl}
+                        onChange={(e) => setNewAlbCoverUrl(e.target.value)}
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
+                      >
+                        {STUDIO_COVERS.map((c) => (
+                          <option key={c.url} value={c.url}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="alb-cover-file" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Oder eigenes Cover hochladen (optional)
+                      </label>
+                      <input
+                        id="alb-cover-file"
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => setNewAlbCoverFile(e.target.files?.[0] ?? null)}
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="alb-desc" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                      Beschreibung
+                    </label>
+                    <input
+                      id="alb-desc"
+                      type="text"
+                      value={newAlbDesc}
+                      onChange={(e) => setNewAlbDesc(e.target.value)}
+                      placeholder="Kurze redaktionelle Einordnung zum Album"
+                      className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="submit"
+                      className="min-h-[44px] px-5 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium"
+                    >
+                      Album anlegen
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowAlbumForm(false)}
+                      className="min-h-[44px] px-4 rounded-full text-sm text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)]"
+                    >
+                      Abbrechen
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="grid grid-cols-1 xl:grid-cols-[320px_1fr] gap-6 items-start">
+                {/* Album Selector List */}
+                <div className="rounded-2xl border border-[var(--md-outline)] divide-y divide-[var(--md-outline)] overflow-hidden">
+                  {data.albums.map((alb) => {
+                    const count = data.songs.filter((s) => s.albumId === alb.id).length;
+                    const active = activeAlbum?.id === alb.id;
+                    return (
+                      <button
+                        key={alb.id}
+                        type="button"
+                        onClick={() => setSelectedAlbumId(alb.id)}
+                        className={`w-full flex items-center gap-3 p-3 text-left transition-colors ${
+                          active
+                            ? 'bg-[var(--md-primary-container)]/70'
+                            : 'bg-[var(--md-surface)] hover:bg-[var(--md-surface-container-low)]'
+                        }`}
+                      >
+                        <ArtworkCover src={alb.coverUrl} alt={alb.title} accentHue={alb.accentHue} size="sm" />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-medium text-sm text-[var(--md-on-surface)] truncate">
+                            {alb.title}
+                          </p>
+                          <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
+                            {alb.artist} · {count} Titel
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Selected Album Detail & Track Order Configuration */}
+                {activeAlbum && (
+                  <div className="rounded-2xl border border-[var(--md-outline)] p-6 space-y-5 bg-[var(--md-surface)]">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="flex items-center gap-4 min-w-0">
+                        <ArtworkCover
+                          src={activeAlbum.coverUrl}
+                          alt={activeAlbum.title}
+                          accentHue={activeAlbum.accentHue}
+                          size="md"
+                        />
+                        <div className="min-w-0">
+                          <h2 className="font-display text-xl font-bold text-[var(--md-on-surface)] truncate">
+                            {activeAlbum.title}
+                          </h2>
+                          <p className="text-sm text-[var(--md-on-surface-variant)]">
+                            {activeAlbum.artist} · {activeAlbum.genre} · {activeAlbum.releaseYear}
+                          </p>
+                        </div>
+                      </div>
+                      {data.albums.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const next = await api.deleteAlbum(activeAlbum.id, data.currentUser.id);
+                            onDataUpdated(next);
+                            setSelectedAlbumId(next.albums[0]?.id ?? '');
+                            setBannerMessage({
+                              type: 'ok',
+                              text: `Album „${activeAlbum.title}“ entfernt (Titel wurden verschoben).`,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-full text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 self-start sm:self-auto"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Album löschen</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="space-y-2">
+                      <h3 className="text-xs font-semibold text-[var(--md-on-surface-variant)]">
+                        Titelfolge konfigurieren ({activeAlbumSongs.length} Titel)
+                      </h3>
+                      {activeAlbumSongs.length === 0 ? (
+                        <p className="text-sm text-[var(--md-on-surface-variant)] py-6 text-center rounded-xl bg-[var(--md-surface-container-low)]">
+                          Noch keine Titel in diesem Album. Weise im Reiter „Titel & Upload“ Songs diesem Album zu.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-[var(--md-outline)] border border-[var(--md-outline)] rounded-xl">
+                          {activeAlbumSongs.map((song, idx) => (
+                            <div
+                              key={song.id}
+                              className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <span className="font-mono-tabular text-xs text-[var(--md-on-surface-variant)] w-5">
+                                  {(idx + 1).toString().padStart(2, '0')}
+                                </span>
+                                <span className="font-medium text-[var(--md-on-surface)] truncate">
+                                  {song.title}
+                                </span>
+                                <span className="text-xs text-[var(--md-on-surface-variant)] truncate hidden sm:inline">
+                                  {song.artist}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => handleMoveTrack(activeAlbum, song.id, -1)}
+                                  aria-label={`Nach oben verschieben: ${song.title}`}
+                                  className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)] disabled:opacity-30"
+                                >
+                                  <ArrowUp className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === activeAlbumSongs.length - 1}
+                                  onClick={() => handleMoveTrack(activeAlbum, song.id, 1)}
+                                  aria-label={`Nach unten verschieben: ${song.title}`}
+                                  className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)] disabled:opacity-30"
+                                >
+                                  <ArrowDown className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: LYRICS EDITOR */}
+          {activeTab === 'lyrics' && (
+            <div className="grid grid-cols-1 xl:grid-cols-[280px_1fr] gap-6 items-start">
+              <div className="rounded-2xl border border-[var(--md-outline)] divide-y divide-[var(--md-outline)] max-h-[560px] overflow-y-auto">
+                {data.songs.map((song) => {
+                  const active = activeLyricsSong?.id === song.id;
+                  return (
+                    <button
+                      key={song.id}
+                      type="button"
+                      onClick={() => selectLyricsSong(song)}
+                      className={`w-full px-4 py-3 text-left transition-colors ${
+                        active
+                          ? 'bg-[var(--md-primary-container)]/75'
+                          : 'bg-[var(--md-surface)] hover:bg-[var(--md-surface-container-low)]'
+                      }`}
+                    >
+                      <p className="text-sm font-medium text-[var(--md-on-surface)] truncate">
+                        {song.title}
+                      </p>
+                      <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
+                        {song.artist} · {song.lyrics.trim() ? 'Lyrics vorhanden' : 'Leer'}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeLyricsSong && (
+                <div className="rounded-2xl border border-[var(--md-outline)] p-6 space-y-5 bg-[var(--md-surface)]">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <h2 className="font-display text-lg font-semibold text-[var(--md-on-surface)]">
+                        {activeLyricsSong.title}
+                      </h2>
+                      <p className="text-xs text-[var(--md-on-surface-variant)]">
+                        {activeLyricsSong.artist} · Format: LRC [mm:ss.xx] oder reiner Text
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onPlaySong(activeLyricsSong)}
+                        className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-full bg-[var(--md-surface-container)] text-xs font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-high)]"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>
+                          {currentSongId === activeLyricsSong.id && isPlaying
+                            ? `Läuft (${formatDuration(currentTime)})`
+                            : 'Vorschau abspielen'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleInsertTimestamp}
+                        className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-full bg-[var(--md-surface-container-high)] text-xs font-medium text-[var(--md-on-surface)] hover:opacity-90"
+                      >
+                        <Clock className="w-3.5 h-3.5" />
+                        <span>Zeitstempel {formatLrcTimestamp(currentTime)}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                    <div className="space-y-1.5">
+                      <label htmlFor="lyrics-editor-textarea" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Songtext bearbeiten
+                      </label>
+                      <textarea
+                        id="lyrics-editor-textarea"
+                        ref={lyricsTextareaRef}
+                        rows={13}
+                        value={lyricsDraft}
+                        onChange={(e) => setLyricsDraft(e.target.value)}
+                        placeholder="[00:01.50]Erste Zeile des Songtexts..."
+                        className="w-full p-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] font-mono-tabular text-xs leading-relaxed text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <p className="text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Geparste Vorschau ({parsedDraftPreview.isSynced ? 'Zeitsynchron' : 'Statisch'})
+                      </p>
+                      <div className="h-[290px] overflow-y-auto p-4 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] space-y-2">
+                        {parsedDraftPreview.lines.length === 0 ? (
+                          <p className="text-xs text-[var(--md-on-surface-variant)]">
+                            Noch keine Textzeilen eingegeben.
+                          </p>
+                        ) : (
+                          parsedDraftPreview.lines.map((line, i) => (
+                            <p key={i} className="text-sm text-[var(--md-on-surface)]">
+                              {line.timeSec !== null && (
+                                <span className="font-mono-tabular text-xs text-[var(--md-primary-text)] mr-2.5">
+                                  {formatDuration(line.timeSec)}
+                                </span>
+                              )}
+                              <span>{line.text}</span>
+                            </p>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 4: USERS MANAGEMENT */}
+          {activeTab === 'users' && (
+            <div className="space-y-4">
+              {showNewUserForm && (
+                <form
+                  onSubmit={handleCreateUser}
+                  className="p-6 rounded-2xl border border-[var(--md-outline)] bg-[var(--md-surface-container-low)] space-y-4"
+                >
+                  <h2 className="font-display text-base font-semibold text-[var(--md-on-surface)]">
+                    Neues Nutzerkonto anlegen
+                  </h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div className="space-y-1">
+                      <label htmlFor="new-user-name" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Name
+                      </label>
+                      <input
+                        id="new-user-name"
+                        type="text"
+                        value={newUserName}
+                        onChange={(e) => setNewUserName(e.target.value)}
+                        placeholder="Vollständiger Name"
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="new-user-email" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        E-Mail
+                      </label>
+                      <input
+                        id="new-user-email"
+                        type="email"
+                        value={newUserEmail}
+                        onChange={(e) => setNewUserEmail(e.target.value)}
+                        placeholder="name@pizzaschleppa.de"
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="new-user-role" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Rolle
+                      </label>
+                      <select
+                        id="new-user-role"
+                        value={newUserRole}
+                        onChange={(e) => setNewUserRole(e.target.value as UserRole)}
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
+                      >
+                        <option value="listener">Hörer</option>
+                        <option value="admin">Administrator</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="new-user-genres" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Start-Genres
+                      </label>
+                      <input
+                        id="new-user-genres"
+                        type="text"
+                        value={newUserGenres}
+                        onChange={(e) => setNewUserGenres(e.target.value)}
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="submit"
+                      className="min-h-[44px] px-5 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium"
+                    >
+                      Konto anlegen
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowNewUserForm(false)}
+                      className="min-h-[44px] px-4 rounded-full text-sm text-[var(--md-on-surface-variant)]"
+                    >
+                      Abbrechen
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <input
+                  type="search"
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="Nutzername oder E-Mail suchen..."
+                  aria-label="Nutzer suchen"
+                  className="w-full sm:max-w-sm min-h-[44px] px-4 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                />
+
+                <div className="flex items-center gap-1 p-1 bg-[var(--md-surface-container-low)] rounded-full self-start">
+                  {(
+                    [
+                      { id: 'all', label: 'Alle' },
+                      { id: 'admin', label: 'Admins' },
+                      { id: 'listener', label: 'Hörer' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setUserRoleFilter(f.id)}
+                      className={`min-h-[36px] px-4 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        userRoleFilter === f.id
+                          ? 'bg-[var(--md-surface)] text-[var(--md-on-surface)] shadow-sm'
+                          : 'text-[var(--md-on-surface-variant)]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="overflow-x-auto rounded-2xl border border-[var(--md-outline)] bg-[var(--md-surface)]">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-[var(--md-outline)] bg-[var(--md-surface-container-low)] text-xs font-medium text-[var(--md-on-surface-variant)]">
+                      <th className="py-3 px-4">Nutzer</th>
+                      <th className="py-3 px-3">Rolle</th>
+                      <th className="py-3 px-3">Status</th>
+                      <th className="py-3 px-3">Geschmacksprofil</th>
+                      <th className="py-3 px-3 text-right">Favoriten</th>
+                      <th className="py-3 px-3 text-right">Plays</th>
+                      <th className="py-3 px-4 text-right">Verwaltung</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--md-outline)]">
+                    {filteredUsers.map((user) => {
+                      const taste = computeTasteProfile(user, data.songs, data.collections);
+                      const isSelf = user.id === data.currentUser.id;
+                      return (
+                        <tr
+                          key={user.id}
+                          className="hover:bg-[var(--md-surface-container-low)]/60 transition-colors"
+                        >
+                          <td className="py-3 px-4">
+                            <p className="font-medium text-[var(--md-on-surface)]">
+                              {user.name}
+                              {isSelf ? ' (Aktiv)' : ''}
+                            </p>
+                            <p className="text-xs text-[var(--md-on-surface-variant)]">{user.email}</p>
+                          </td>
+                          <td className="py-3 px-3 text-xs whitespace-nowrap">
+                            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--md-on-surface)]">
+                              {user.role === 'admin' && (
+                                <Shield className="w-3.5 h-3.5 text-[var(--md-primary-text)]" />
+                              )}
+                              {user.role === 'admin' ? 'Administrator' : 'Hörer'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 text-xs whitespace-nowrap">
+                            <span
+                              className={
+                                user.status === 'active'
+                                  ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                                  : 'text-red-600 dark:text-red-400 font-medium'
+                              }
+                            >
+                              {user.status === 'active' ? 'Aktiv' : 'Deaktiviert'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 text-xs text-[var(--md-on-surface-variant)]">
+                            {taste.topGenres.slice(0, 2).map((g) => g.genre).join(' · ') || '—'}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono-tabular text-xs">
+                            {taste.favoriteCount}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono-tabular text-xs">
+                            {taste.totalPlays}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleUserRole(user)}
+                                className="min-h-[36px] px-3 rounded-lg bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container)] text-xs font-medium"
+                              >
+                                {user.role === 'admin' ? 'Zu Hörer' : 'Zu Admin'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleUserStatus(user)}
+                                className="min-h-[36px] px-3 rounded-lg bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container)] text-xs font-medium"
+                              >
+                                {user.status === 'active' ? 'Sperren' : 'Aktivieren'}
+                              </button>
+                              {!isSelf && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const next = await api.deleteUser(user.id, data.currentUser.id);
+                                    onDataUpdated(next);
+                                    setBannerMessage({ type: 'ok', text: `${user.name} entfernt.` });
+                                  }}
+                                  aria-label={`Nutzer löschen: ${user.name}`}
+                                  className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg text-[var(--md-on-surface-variant)] hover:bg-red-500/10 hover:text-red-600"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Song Upload Modal */}
+      {showUploadModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="upload-song-title"
+        >
+          <form
+            onSubmit={handleUploadSubmit}
+            className="w-full max-w-2xl glass-panel rounded-3xl p-6 space-y-5 shadow-2xl border border-[var(--md-outline)] max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <h2 id="upload-song-title" className="font-display text-lg font-semibold text-[var(--md-on-surface)]">
+                  Neuen Titel hochladen
+                </h2>
+                {uploadRequestId && (
+                  <p className="text-xs text-[var(--md-primary-text)] mt-0.5">
+                    Erfüllt eine Nutzer-Anfrage und markiert sie nach dem Upload als hochgeladen.
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowUploadModal(false);
+                  setUploadRequestId(null);
+                }}
+                aria-label="Upload-Fenster schließen"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full hover:bg-[var(--md-surface-container)]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1">
+                <label htmlFor="up-title" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                  Titelname *
+                </label>
+                <input
+                  id="up-title"
+                  type="text"
+                  required
+                  value={uploadTitle}
+                  onChange={(e) => setUploadTitle(e.target.value)}
+                  placeholder="z. B. Abendfrequenz"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="up-artist" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                  Interpret *
+                </label>
+                <input
+                  id="up-artist"
+                  type="text"
+                  required
+                  value={uploadArtist}
+                  onChange={(e) => setUploadArtist(e.target.value)}
+                  placeholder="Künstlername"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="up-album" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                  Album
+                </label>
+                <select
+                  id="up-album"
+                  value={uploadAlbumId}
+                  onChange={(e) => setUploadAlbumId(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                >
+                  {data.albums.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.title} ({a.artist})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="up-genre" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                  Genre *
+                </label>
+                <input
+                  id="up-genre"
+                  type="text"
+                  required
+                  value={uploadGenre}
+                  onChange={(e) => setUploadGenre(e.target.value)}
+                  placeholder="Ambient, Indie, Electronic..."
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="up-moods" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                  Stimmungen (kommagetrennt)
+                </label>
+                <input
+                  id="up-moods"
+                  type="text"
+                  value={uploadMoods}
+                  onChange={(e) => setUploadMoods(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label htmlFor="up-bpm" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                    BPM
+                  </label>
+                  <input
+                    id="up-bpm"
+                    type="number"
+                    value={uploadBpm}
+                    onChange={(e) => setUploadBpm(e.target.value)}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm font-mono-tabular"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="up-key" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                    Tonart
+                  </label>
+                  <input
+                    id="up-key"
+                    type="text"
+                    value={uploadKey}
+                    onChange={(e) => setUploadKey(e.target.value)}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1">
+                <label htmlFor="up-audio-file" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                  Audiodatei (FLAC, MP3, WAV, OGG — max. 150 MB, optional)
+                </label>
+                <label
+                  htmlFor="up-audio-file"
+                  className="flex items-center gap-2.5 min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-dashed border-[var(--md-outline)] text-xs cursor-pointer hover:bg-[var(--md-surface-container)]"
+                >
+                  <FileAudio className="w-4 h-4 shrink-0 text-[var(--md-primary-text)]" />
+                  <span className="truncate">
+                    {uploadAudioFile ? uploadAudioFile.name : 'FLAC oder Audiodatei auswählen...'}
+                  </span>
+                </label>
+                <input
+                  id="up-audio-file"
+                  type="file"
+                  accept="audio/*,.flac,audio/flac,audio/x-flac"
+                  onChange={(e) => {
+                    void handleAudioFileSelect(e.target.files?.[0] ?? null);
+                  }}
+                  className="sr-only"
+                />
+                {uploadDetectedSpec && (
+                  <p className="text-[11px] font-mono-tabular text-[var(--md-primary-text)] pt-0.5">
+                    Erkannt: {uploadDetectedSpec}
+                  </p>
+                )}
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="up-synth-style" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                  Klangprofil (falls ohne Audiodatei)
+                </label>
+                <select
+                  id="up-synth-style"
+                  value={uploadSynthStyle}
+                  onChange={(e) =>
+                    setUploadSynthStyle(e.target.value as 'ambient' | 'electronic' | 'acoustic' | 'indie')
+                  }
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                >
+                  <option value="indie">Indie Warm Keys</option>
+                  <option value="ambient">Ambient Pad</option>
+                  <option value="electronic">Electronic Pulse</option>
+                  <option value="acoustic">Acoustic Pluck</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="up-lyrics" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                Lyrics / Songtext (optional, LRC-Format unterstützt)
+              </label>
+              <textarea
+                id="up-lyrics"
+                rows={4}
+                value={uploadLyrics}
+                onChange={(e) => setUploadLyrics(e.target.value)}
+                placeholder="[00:02.00]Erste Strophe..."
+                className="w-full p-3 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] font-mono-tabular text-xs"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowUploadModal(false);
+                  setUploadRequestId(null);
+                }}
+                className="min-h-[44px] px-4 rounded-full text-sm text-[var(--md-on-surface-variant)]"
+              >
+                Abbrechen
+              </button>
+              <button
+                type="submit"
+                disabled={uploading}
+                className="min-h-[44px] px-6 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium disabled:opacity-50"
+              >
+                {uploading ? 'Lädt hoch...' : 'Veröffentlichen'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Edit Song Modal */}
+      {editingSong && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-song-title"
+        >
+          <form
+            onSubmit={handleSaveSongEdit}
+            className="w-full max-w-lg glass-panel rounded-3xl p-6 space-y-4 shadow-2xl border border-[var(--md-outline)]"
+          >
+            <div className="flex items-center justify-between">
+              <h2 id="edit-song-title" className="font-display text-lg font-semibold">
+                Titel bearbeiten
+              </h2>
+              <button
+                type="button"
+                onClick={() => setEditingSong(null)}
+                aria-label="Bearbeiten schließen"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full hover:bg-[var(--md-surface-container)]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label htmlFor="ed-title" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                  Titel
+                </label>
+                <input
+                  id="ed-title"
+                  type="text"
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="ed-artist" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                  Interpret
+                </label>
+                <input
+                  id="ed-artist"
+                  type="text"
+                  value={editArtist}
+                  onChange={(e) => setEditArtist(e.target.value)}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="ed-album" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                  Album
+                </label>
+                <select
+                  id="ed-album"
+                  value={editAlbumId}
+                  onChange={(e) => setEditAlbumId(e.target.value)}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                >
+                  {data.albums.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="ed-genre" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                  Genre
+                </label>
+                <input
+                  id="ed-genre"
+                  type="text"
+                  value={editGenre}
+                  onChange={(e) => setEditGenre(e.target.value)}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="ed-bpm" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                  BPM
+                </label>
+                <input
+                  id="ed-bpm"
+                  type="number"
+                  value={editBpm}
+                  onChange={(e) => setEditBpm(e.target.value)}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm font-mono-tabular"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="ed-key" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                  Tonart
+                </label>
+                <input
+                  id="ed-key"
+                  type="text"
+                  value={editKey}
+                  onChange={(e) => setEditKey(e.target.value)}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="ed-moods" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                Stimmungen
+              </label>
+              <input
+                id="ed-moods"
+                type="text"
+                value={editMoods}
+                onChange={(e) => setEditMoods(e.target.value)}
+                className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingSong(null)}
+                className="min-h-[44px] px-4 rounded-full text-sm text-[var(--md-on-surface-variant)]"
+              >
+                Abbrechen
+              </button>
+              <button
+                type="submit"
+                className="min-h-[44px] px-6 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium"
+              >
+                Änderungen speichern
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

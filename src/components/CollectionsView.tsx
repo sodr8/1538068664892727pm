@@ -1,0 +1,622 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Clock,
+  Clock3,
+  FolderPlus,
+  Heart,
+  Inbox,
+  Lock,
+  Play,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
+import type { Album, Collection, Song, SongRequest, SongRequestStatus, TasteProfile } from '../types';
+import { formatTotalRuntime } from '../utils/format';
+import { getSongRequestStatusLabel } from '../utils/songRequests';
+import { ArtworkCover } from './ArtworkCover';
+import { TrackRow } from './TrackRow';
+
+const REQUEST_STATUS_ICON: Record<SongRequestStatus, React.ComponentType<{ className?: string }>> = {
+  pending: Clock3,
+  approved: CheckCircle2,
+  uploaded: CheckCircle2,
+  rejected: XCircle,
+};
+
+interface CollectionsViewProps {
+  collections: Collection[];
+  songs: Song[];
+  albums: Album[];
+  songRequests: SongRequest[];
+  favoriteSongIds: string[];
+  tasteProfile: TasteProfile;
+  currentSongId: string | null;
+  isPlaying: boolean;
+  selectedCollectionId: string | null;
+  showFavoritesView: boolean;
+  onSelectCollection: (collectionId: string | null) => void;
+  onSelectFavoritesView: (open: boolean) => void;
+  onPlaySong: (song: Song, queue?: Song[]) => void;
+  onToggleFavorite: (song: Song) => void;
+  onAddToCollection: (song: Song) => void;
+  onCreateCollection: (name: string, description: string) => Promise<void>;
+  onRemoveSongFromCollection: (collectionId: string, songId: string) => Promise<void>;
+  onDeleteCollection: (collectionId: string) => Promise<void>;
+  onOpenAlbum: (albumId: string) => void;
+  onOpenSongRequest: () => void;
+  onCancelSongRequest: (requestId: string) => Promise<void>;
+}
+
+export const CollectionsView: React.FC<CollectionsViewProps> = ({
+  collections,
+  songs,
+  albums,
+  songRequests,
+  favoriteSongIds,
+  tasteProfile,
+  currentSongId,
+  isPlaying,
+  selectedCollectionId,
+  showFavoritesView,
+  onSelectCollection,
+  onSelectFavoritesView,
+  onPlaySong,
+  onToggleFavorite,
+  onAddToCollection,
+  onCreateCollection,
+  onRemoveSongFromCollection,
+  onDeleteCollection,
+  onOpenAlbum,
+  onOpenSongRequest,
+  onCancelSongRequest,
+}) => {
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newDescription, setNewDescription] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const songById = useMemo(() => new Map(songs.map((s) => [s.id, s])), [songs]);
+  const albumById = useMemo(() => new Map(albums.map((a) => [a.id, a])), [albums]);
+  const favoriteSet = useMemo(() => new Set(favoriteSongIds), [favoriteSongIds]);
+
+  const favoriteSongs = useMemo(
+    () => favoriteSongIds.map((id) => songById.get(id)).filter((s): s is Song => Boolean(s)),
+    [favoriteSongIds, songById]
+  );
+
+  const activeCollection = selectedCollectionId
+    ? collections.find((c) => c.id === selectedCollectionId) ?? null
+    : null;
+
+  const handleCreateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newName.trim()) {
+      setFormError('Bitte einen Namen für die Playlist eingeben.');
+      return;
+    }
+    setFormError(null);
+    setSubmitting(true);
+    try {
+      await onCreateCollection(newName.trim(), newDescription.trim());
+      setNewName('');
+      setNewDescription('');
+      setShowCreateForm(false);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Playlist konnte nicht erstellt werden.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Spotify "Lieblingssongs" Dedicated Detail View
+  if (showFavoritesView) {
+    const totalSec = favoriteSongs.reduce((sum, s) => sum + s.durationSec, 0);
+    return (
+      <div className="-mx-4 sm:-mx-6 -mt-4 sm:-mt-6">
+        <section
+          className="px-4 sm:px-8 pt-5 pb-8 space-y-6"
+          style={{
+            background:
+              'linear-gradient(180deg, rgba(37, 99, 235, 0.45) 0%, var(--md-surface) 100%)',
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => onSelectFavoritesView(false)}
+            className="inline-flex items-center gap-2 min-h-[40px] px-3 -ml-3 rounded-full bg-black/25 text-white text-xs font-medium hover:bg-black/40 transition-colors"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Zurück zur Bibliothek</span>
+          </button>
+
+          <div className="flex flex-col md:flex-row md:items-end gap-6">
+            <div className="w-[180px] sm:w-[210px] aspect-square rounded-lg bg-gradient-to-br from-blue-600 via-indigo-700 to-slate-900 flex items-center justify-center shadow-2xl shrink-0">
+              <Heart className="w-20 h-20 text-white fill-white" />
+            </div>
+            <div className="space-y-3 min-w-0">
+              <p className="text-xs font-semibold text-[var(--md-on-surface)]">Playlist</p>
+              <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-[var(--md-on-surface)] [text-wrap:balance]">
+                Lieblingssongs
+              </h1>
+              <p className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)]">
+                {favoriteSongs.length} Titel · {formatTotalRuntime(totalSec)}
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <div className="px-4 sm:px-8 pb-8 space-y-4">
+          <div className="flex items-center gap-4 py-2">
+            <button
+              type="button"
+              disabled={favoriteSongs.length === 0}
+              onClick={() => favoriteSongs[0] && onPlaySong(favoriteSongs[0], favoriteSongs)}
+              aria-label="Alle Lieblingssongs abspielen"
+              className="w-14 h-14 flex items-center justify-center rounded-full bg-[var(--md-primary)] text-white hover:scale-105 active:scale-95 transition-transform shadow-lg disabled:opacity-40 shrink-0"
+            >
+              <Play className="w-6 h-6 fill-current ml-0.5" />
+            </button>
+          </div>
+
+          {favoriteSongs.length === 0 ? (
+            <div className="py-12 px-6 text-center rounded-lg bg-[var(--md-surface-container-low)] text-sm text-[var(--md-on-surface-variant)]">
+              Markiere Titel mit dem Herz-Symbol, um hier deine Lieblingssongs zu sammeln.
+            </div>
+          ) : (
+            <div>
+              <div className="hidden md:grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_auto] items-center gap-3 px-4 pb-2 mb-1 border-b border-[var(--md-outline)] text-xs font-medium text-[var(--md-on-surface-variant)]">
+                <span># &nbsp;&nbsp; Titel</span>
+                <span>Album</span>
+                <span className="pr-2 inline-flex items-center justify-end gap-1">
+                  <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Dauer</span>
+                </span>
+              </div>
+              <div className="space-y-0.5">
+                {favoriteSongs.map((song, idx) => (
+                  <TrackRow
+                    key={song.id}
+                    song={song}
+                    album={albumById.get(song.albumId)}
+                    index={idx}
+                    isCurrent={currentSongId === song.id}
+                    isPlaying={isPlaying}
+                    isFavorite={true}
+                    onPlayToggle={(s) => onPlaySong(s, favoriteSongs)}
+                    onToggleFavorite={onToggleFavorite}
+                    onAddToCollection={onAddToCollection}
+                    onOpenAlbum={onOpenAlbum}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Spotify Collection Detail View
+  if (activeCollection) {
+    const colSongs = activeCollection.songIds
+      .map((id) => songById.get(id))
+      .filter((s): s is Song => Boolean(s));
+    const totalSec = colSongs.reduce((sum, s) => sum + s.durationSec, 0);
+    const firstCover = colSongs[0] ? colSongs[0].coverUrl || albumById.get(colSongs[0].albumId)?.coverUrl : undefined;
+
+    return (
+      <div className="-mx-4 sm:-mx-6 -mt-4 sm:-mt-6">
+        <section
+          className="px-4 sm:px-8 pt-5 pb-8 space-y-6"
+          style={{
+            background:
+              'linear-gradient(180deg, rgba(37, 99, 235, 0.36) 0%, var(--md-surface) 100%)',
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => onSelectCollection(null)}
+            className="inline-flex items-center gap-2 min-h-[40px] px-3 -ml-3 rounded-full bg-black/25 text-white text-xs font-medium hover:bg-black/40 transition-colors"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Zurück zu Playlists</span>
+          </button>
+
+          <div className="flex flex-col md:flex-row md:items-end gap-6">
+            <div className="w-[180px] sm:w-[210px] shrink-0">
+              <ArtworkCover
+                src={firstCover}
+                alt={activeCollection.name}
+                title={activeCollection.name}
+                size="xl"
+              />
+            </div>
+            <div className="space-y-3 min-w-0">
+              <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--md-on-surface)]">
+                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Private Playlist</span>
+              </p>
+              <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-[var(--md-on-surface)] [text-wrap:balance]">
+                {activeCollection.name}
+              </h1>
+              {activeCollection.description && (
+                <p className="text-sm text-[var(--md-on-surface-variant)] max-w-xl">
+                  {activeCollection.description}
+                </p>
+              )}
+              <p className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)]">
+                {colSongs.length} Titel · {formatTotalRuntime(totalSec)}
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <div className="px-4 sm:px-8 pb-8 space-y-4">
+          <div className="flex flex-wrap items-center gap-3 py-2">
+            <button
+              type="button"
+              disabled={colSongs.length === 0}
+              onClick={() => colSongs[0] && onPlaySong(colSongs[0], colSongs)}
+              aria-label={`Playlist abspielen: ${activeCollection.name}`}
+              className="w-14 h-14 flex items-center justify-center rounded-full bg-[var(--md-primary)] text-white hover:scale-105 active:scale-95 transition-transform shadow-lg disabled:opacity-40 shrink-0"
+            >
+              <Play className="w-6 h-6 fill-current ml-0.5" />
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await onDeleteCollection(activeCollection.id);
+                onSelectCollection(null);
+              }}
+              className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-full bg-[var(--md-surface-container)] text-red-600 dark:text-red-400 text-xs font-medium hover:bg-red-500/10 whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Playlist löschen</span>
+            </button>
+          </div>
+
+          {colSongs.length === 0 ? (
+            <div className="py-12 px-6 text-center rounded-lg bg-[var(--md-surface-container-low)] text-sm text-[var(--md-on-surface-variant)]">
+              Diese Playlist enthält noch keine Titel. Nutze das Plus-Symbol neben einem Song, um Titel hinzuzufügen.
+            </div>
+          ) : (
+            <div>
+              <div className="hidden md:grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_auto] items-center gap-3 px-4 pb-2 mb-1 border-b border-[var(--md-outline)] text-xs font-medium text-[var(--md-on-surface-variant)]">
+                <span># &nbsp;&nbsp; Titel</span>
+                <span>Album</span>
+                <span className="pr-2 inline-flex items-center justify-end gap-1">
+                  <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Dauer</span>
+                </span>
+              </div>
+              <div className="space-y-0.5">
+                {colSongs.map((song, idx) => (
+                  <TrackRow
+                    key={song.id}
+                    song={song}
+                    album={albumById.get(song.albumId)}
+                    index={idx}
+                    isCurrent={currentSongId === song.id}
+                    isPlaying={isPlaying}
+                    isFavorite={favoriteSet.has(song.id)}
+                    onPlayToggle={(s) => onPlaySong(s, colSongs)}
+                    onToggleFavorite={onToggleFavorite}
+                    onRemoveFromCollection={(s) => onRemoveSongFromCollection(activeCollection.id, s.id)}
+                    onOpenAlbum={onOpenAlbum}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-9">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div className="space-y-1">
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[var(--md-on-surface)]">
+            Playlists & Favoriten
+          </h1>
+          <p className="text-sm text-[var(--md-on-surface-variant)]">
+            Organisiere deine favorisierten Titel in privaten Playlists. Jede Auswahl verfeinert deine Tagesmixe.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowCreateForm((v) => !v)}
+          className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 self-start sm:self-auto"
+        >
+          <FolderPlus className="w-4 h-4" />
+          <span>Neue Playlist</span>
+        </button>
+      </div>
+
+      {/* Create Collection Inline Panel */}
+      {showCreateForm && (
+        <form
+          onSubmit={handleCreateSubmit}
+          className="p-6 rounded-lg bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] space-y-4 max-w-xl"
+        >
+          <h2 className="font-display text-base font-semibold text-[var(--md-on-surface)]">
+            Private Playlist erstellen
+          </h2>
+          {formError && (
+            <p className="text-xs font-medium text-red-600 dark:text-red-400" role="alert">
+              {formError}
+            </p>
+          )}
+          <div className="space-y-1.5">
+            <label htmlFor="new-collection-name" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+              Name der Playlist
+            </label>
+            <input
+              id="new-collection-name"
+              type="text"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="z. B. Abend-Fokus"
+              className="w-full min-h-[44px] px-3.5 rounded-lg bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor="new-collection-desc" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+              Notiz (optional)
+            </label>
+            <input
+              id="new-collection-desc"
+              type="text"
+              value={newDescription}
+              onChange={(e) => setNewDescription(e.target.value)}
+              placeholder="Wofür ist diese Playlist gedacht?"
+              className="w-full min-h-[44px] px-3.5 rounded-lg bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
+            />
+          </div>
+          <div className="flex items-center gap-3 pt-1">
+            <button
+              type="submit"
+              disabled={submitting}
+              className="min-h-[44px] px-5 py-2 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92 disabled:opacity-50"
+            >
+              {submitting ? 'Speichert...' : 'Playlist anlegen'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowCreateForm(false);
+                setFormError(null);
+              }}
+              className="min-h-[44px] px-4 py-2 rounded-full text-sm font-medium text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)]"
+            >
+              Abbrechen
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Taste Summary Strip */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <button
+          type="button"
+          onClick={() => onSelectFavoritesView(true)}
+          className="text-left p-4 rounded-lg bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container-high)] transition-colors"
+        >
+          <p className="text-xs text-[var(--md-on-surface-variant)]">Favoriten</p>
+          <p className="font-display font-mono-tabular text-2xl font-bold text-[var(--md-on-surface)] mt-1">
+            {tasteProfile.favoriteCount}
+          </p>
+        </button>
+        <div className="p-4 rounded-lg bg-[var(--md-surface-container-low)]">
+          <p className="text-xs text-[var(--md-on-surface-variant)]">Private Playlists</p>
+          <p className="font-display font-mono-tabular text-2xl font-bold text-[var(--md-on-surface)] mt-1">
+            {collections.length}
+          </p>
+        </div>
+        <div className="p-4 rounded-lg bg-[var(--md-surface-container-low)]">
+          <p className="text-xs text-[var(--md-on-surface-variant)]">Durchschnittstempo</p>
+          <p className="font-display font-mono-tabular text-2xl font-bold text-[var(--md-on-surface)] mt-1">
+            {tasteProfile.averageBpm} BPM
+          </p>
+        </div>
+        <div className="p-4 rounded-lg bg-[var(--md-surface-container-low)]">
+          <p className="text-xs text-[var(--md-on-surface-variant)]">Hauptgenre</p>
+          <p className="font-display text-lg font-semibold text-[var(--md-on-surface)] mt-1.5 truncate">
+            {tasteProfile.topGenres[0]?.genre ?? 'Offen'}
+          </p>
+        </div>
+      </section>
+
+      {/* Private Collections Grid */}
+      <section className="space-y-4">
+        <h2 className="font-display text-xl font-bold text-[var(--md-on-surface)]">
+          Private Playlists
+        </h2>
+        {collections.length === 0 ? (
+          <div className="py-10 px-6 text-center rounded-lg bg-[var(--md-surface-container-low)] text-sm text-[var(--md-on-surface-variant)]">
+            Du hast noch keine privaten Playlists angelegt.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {collections.map((col) => {
+              const colSongs = col.songIds
+                .map((id) => songById.get(id))
+                .filter((s): s is Song => Boolean(s));
+              const coverSrc = colSongs[0]
+                ? colSongs[0].coverUrl || albumById.get(colSongs[0].albumId)?.coverUrl
+                : undefined;
+
+              return (
+                <div
+                  key={col.id}
+                  className="group flex items-center gap-4 p-3.5 rounded-lg bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container-high)] transition-colors"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectCollection(col.id)}
+                    className="flex items-center gap-3.5 flex-1 min-w-0 text-left focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] rounded"
+                  >
+                    <ArtworkCover
+                      src={coverSrc}
+                      alt={col.name}
+                      title={col.name}
+                      size="md"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="font-display font-semibold text-base text-[var(--md-on-surface)] truncate">
+                        {col.name}
+                      </p>
+                      <p className="text-xs text-[var(--md-on-surface-variant)] truncate mt-0.5">
+                        Privat · {colSongs.length} Titel
+                      </p>
+                      {col.description && (
+                        <p className="text-xs text-[var(--md-on-surface-variant)] truncate mt-0.5 opacity-80">
+                          {col.description}
+                        </p>
+                      )}
+                    </div>
+                  </button>
+
+                  {colSongs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onPlaySong(colSongs[0], colSongs)}
+                      aria-label={`Playlist abspielen: ${col.name}`}
+                      className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full bg-[var(--md-primary)] text-white opacity-90 group-hover:opacity-100 hover:scale-105 transition-all shrink-0"
+                    >
+                      <Play className="w-4 h-4 fill-current ml-0.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Favorited Songs Section */}
+      <section className="space-y-4">
+        <div className="flex items-baseline justify-between gap-4">
+          <h2 className="font-display text-xl font-bold text-[var(--md-on-surface)]">
+            Favorisierte Titel ({favoriteSongs.length})
+          </h2>
+          {favoriteSongs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onPlaySong(favoriteSongs[0], favoriteSongs)}
+              className="text-xs font-medium text-[var(--md-primary-text)] hover:underline min-h-[44px] px-2"
+            >
+              Alle Favoriten abspielen
+            </button>
+          )}
+        </div>
+
+        {favoriteSongs.length === 0 ? (
+          <div className="py-10 px-6 text-center rounded-lg bg-[var(--md-surface-container-low)] text-sm text-[var(--md-on-surface-variant)]">
+            Markiere Titel mit dem Herz-Symbol, um hier deine persönliche Favoritenliste aufzubauen.
+          </div>
+        ) : (
+          <div className="space-y-0.5">
+            {favoriteSongs.map((song, idx) => (
+              <TrackRow
+                key={song.id}
+                song={song}
+                album={albumById.get(song.albumId)}
+                index={idx}
+                isCurrent={currentSongId === song.id}
+                isPlaying={isPlaying}
+                isFavorite={true}
+                onPlayToggle={(s) => onPlaySong(s, favoriteSongs)}
+                onToggleFavorite={onToggleFavorite}
+                onAddToCollection={onAddToCollection}
+                onOpenAlbum={onOpenAlbum}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* User Song Upload Requests Section */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <h2 className="font-display text-xl font-bold text-[var(--md-on-surface)]">
+              Meine Song-Anfragen ({songRequests.length})
+            </h2>
+            <p className="text-xs text-[var(--md-on-surface-variant)]">
+              Verfolge, welche gewünschten Titel bereits vom Admin-Team geprüft oder hochgeladen wurden.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenSongRequest}
+            className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-full bg-[var(--md-surface-container)] text-xs font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-high)] whitespace-nowrap shrink-0"
+          >
+            <Inbox className="w-4 h-4 text-[var(--md-primary-text)]" />
+            <span>Neuen Song anfragen</span>
+          </button>
+        </div>
+
+        {songRequests.length === 0 ? (
+          <div className="py-10 px-6 text-center rounded-lg bg-[var(--md-surface-container-low)] text-sm text-[var(--md-on-surface-variant)]">
+            Du hast noch keine Song-Anfragen eingereicht.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {songRequests.map((req) => {
+              const StatusIcon = REQUEST_STATUS_ICON[req.status];
+              return (
+                <div
+                  key={req.id}
+                  className="flex items-start justify-between gap-3 p-4 rounded-lg bg-[var(--md-surface-container-low)] border border-[var(--md-outline)]"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <p className="font-medium text-sm text-[var(--md-on-surface)] truncate">
+                      {req.title} · {req.artist}
+                    </p>
+                    <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
+                      {req.genre}
+                      {req.albumHint ? ` · ${req.albumHint}` : ''}
+                    </p>
+                    <p className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--md-on-surface)] pt-0.5">
+                      <StatusIcon
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          req.status === 'rejected'
+                            ? 'text-red-500 dark:text-red-400'
+                            : req.status === 'uploaded'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-[var(--md-primary-text)]'
+                        }`}
+                      />
+                      <span>{getSongRequestStatusLabel(req.status)}</span>
+                    </p>
+                    {req.adminNote && (
+                      <p className="text-xs text-[var(--md-on-surface-variant)]">
+                        Hinweis: {req.adminNote}
+                      </p>
+                    )}
+                  </div>
+
+                  {req.status === 'pending' && (
+                    <button
+                      type="button"
+                      onClick={() => onCancelSongRequest(req.id)}
+                      className="min-h-[38px] px-3 rounded-lg text-xs font-medium text-[var(--md-on-surface-variant)] hover:bg-red-500/10 hover:text-red-500 whitespace-nowrap shrink-0"
+                    >
+                      Zurückziehen
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+};

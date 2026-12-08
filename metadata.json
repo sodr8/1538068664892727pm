@@ -1,0 +1,6 @@
+{
+  "name": "pizzaschleppa Music",
+  "description": "Minimalistische Musik-Streaming-Plattform mit personalisierten Playlists, privaten Sammlungen, synchronisierten Songtexten und Desktop-Admin-Panel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

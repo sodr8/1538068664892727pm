@@ -1,0 +1,131 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    /* Light theme aligned with Spotify clean panel shell + Blue accent */
+    --md-canvas: #EEF1F6;
+    --md-surface: #FFFFFF;
+    --md-surface-container-low: #F4F6FA;
+    --md-surface-container: #EAEFF6;
+    --md-surface-container-high: #DFE6F0;
+    --md-surface-glass: rgba(255, 255, 255, 0.84);
+    --md-on-surface: #121212;
+    --md-on-surface-variant: #596375;
+    --md-outline: rgba(18, 18, 18, 0.09);
+    --md-primary: #2563EB;
+    --md-primary-text: #1D4ED8;
+    --md-primary-container: #DBEAFE;
+    --md-on-primary-container: #1E3A8A;
+  }
+
+  .dark {
+    /* Authentic Spotify Web surfaces: #000 outer frame, #121212 panels, #181818/#282828 cards */
+    --md-canvas: #000000;
+    --md-surface: #121212;
+    --md-surface-container-low: #181818;
+    --md-surface-container: #222222;
+    --md-surface-container-high: #2A2A2A;
+    --md-surface-glass: rgba(18, 18, 18, 0.82);
+    --md-on-surface: #FFFFFF;
+    --md-on-surface-variant: #B3B3B3;
+    --md-outline: rgba(255, 255, 255, 0.09);
+    --md-primary: #2563EB;
+    --md-primary-text: #60A5FA;
+    --md-primary-container: rgba(37, 99, 235, 0.22);
+    --md-on-primary-container: #DBEAFE;
+  }
+
+  html {
+    font-family: "DM Sans", system-ui, -apple-system, sans-serif;
+    background-color: var(--md-canvas);
+    color: var(--md-on-surface);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  }
+
+  .font-mono-tabular {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.glass-panel {
+  background-color: var(--md-surface-glass);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+}
+
+/* Custom subtle Spotify-like scrollbar inside main desktop panels */
+.spotify-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.spotify-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.spotify-scroll::-webkit-scrollbar-thumb {
+  background: rgba(150, 150, 160, 0.28);
+  border-radius: 9999px;
+}
+
+.spotify-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(150, 150, 160, 0.48);
+}
+
+/* Touch-friendly scrollbars & safe area helpers */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Range scrubber styling tailored for Spotify Web bottom transport bar */
+input[type="range"].md-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].md-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+}
+
+input[type="range"].md-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: var(--md-on-surface);
+  margin-top: -4px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+}
+
+input[type="range"].md-slider:hover::-webkit-slider-thumb,
+input[type="range"].md-slider:active::-webkit-slider-thumb {
+  background: var(--md-primary-text);
+  transform: scale(1.2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
