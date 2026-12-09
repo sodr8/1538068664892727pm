@@ -35,7 +35,9 @@ import {
   hashPassword,
   resolveAdminEnvConfig,
   sanitizeUser,
+  signMediaToken,
   signSessionToken,
+  verifyMediaToken,
   verifyPassword,
   verifySessionToken,
   type StoredUser,
@@ -248,45 +250,51 @@ function isAdminSetupRequired(): boolean {
   return !db.users.some((u) => u.role === 'admin' && u.status === 'active' && Boolean(u.passwordHash));
 }
 
-const GUEST_RECOMMENDATION_PROFILE: User = {
-  id: 'guest',
-  name: 'Gast',
-  email: '',
-  role: 'listener',
-  status: 'active',
-  preferredGenres: ['Ambient', 'Indie', 'Electronic'],
-  favoriteSongIds: [],
-  playHistory: [],
-  createdAt: '',
-};
-
 function buildBootstrapPayload(userId?: string | null): BootstrapPayload {
   const activeUser = userId
     ? db.users.find((u) => u.id === userId && u.status === 'active') ?? null
     : null;
 
-  const profileSource = activeUser ? sanitizeUser(activeUser) : GUEST_RECOMMENDATION_PROFILE;
-  const userCollections = activeUser
-    ? db.collections.filter((c) => c.ownerId === activeUser.id)
-    : [];
-  const tasteProfile = computeTasteProfile(profileSource, db.songs, userCollections);
+  if (!activeUser) {
+    return {
+      currentUser: null,
+      requiresAdminSetup: isAdminSetupRequired(),
+      users: [],
+      albums: [],
+      songs: [],
+      collections: [],
+      songRequests: [],
+      personalizedPlaylists: [],
+      tasteProfile: {
+        topGenres: [],
+        topMoods: [],
+        averageBpm: 0,
+        favoriteCount: 0,
+        totalPlays: 0,
+      },
+    };
+  }
+
+  const sanitizedUser = sanitizeUser(activeUser);
+  const userCollections = db.collections.filter((c) => c.ownerId === activeUser.id);
+  const tasteProfile = computeTasteProfile(sanitizedUser, db.songs, userCollections);
   const personalizedPlaylists = generatePersonalizedPlaylists(
-    profileSource,
+    sanitizedUser,
     db.songs,
     db.albums,
     userCollections
   );
 
-  const visibleRequests = !activeUser
-    ? []
-    : activeUser.role === 'admin'
+  const visibleRequests =
+    activeUser.role === 'admin'
       ? sortSongRequests(db.songRequests)
       : sortSongRequests(db.songRequests.filter((r) => r.requestedById === activeUser.id));
 
   return {
-    currentUser: activeUser ? sanitizeUser(activeUser) : null,
+    currentUser: sanitizedUser,
     requiresAdminSetup: isAdminSetupRequired(),
-    users: activeUser?.role === 'admin' ? db.users.map(sanitizeUser) : [],
+    mediaToken: signMediaToken(activeUser.id),
+    users: activeUser.role === 'admin' ? db.users.map(sanitizeUser) : [],
     albums: db.albums,
     songs: db.songs,
     collections: userCollections,
@@ -425,9 +433,28 @@ async function startServer() {
 
   app.use(express.json({ limit: '5mb' }));
 
-  // Serve uploaded & synthesized audio/cover assets with canonical FLAC MIME type & byte-range streaming
+  function requireMediaAuth(req: express.Request, res: express.Response, next: express.NextFunction): void {
+    const headerUser = resolveRequestUser(req);
+    if (headerUser) {
+      next();
+      return;
+    }
+    const rawMt = typeof req.query.mt === 'string' ? req.query.mt.trim() : '';
+    const mediaPayload = verifyMediaToken(rawMt);
+    if (mediaPayload) {
+      const user = db.users.find((u) => u.id === mediaPayload.sub && u.status === 'active');
+      if (user) {
+        next();
+        return;
+      }
+    }
+    res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  }
+
+  // Serve uploaded & synthesized audio/cover assets with canonical MIME type, auth gate & byte-range streaming
   app.use(
     '/media',
+    requireMediaAuth,
     express.static(UPLOADS_DIR, {
       acceptRanges: true,
       maxAge: '1d',

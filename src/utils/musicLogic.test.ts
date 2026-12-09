@@ -355,7 +355,9 @@ test('MP3 ID3v2 parser and filename fallback extract title, artist, album, genre
 import {
   hashPassword,
   sanitizeUser,
+  signMediaToken,
   signSessionToken,
+  verifyMediaToken,
   verifyPassword,
   verifySessionToken,
 } from '../server/auth';
@@ -372,6 +374,11 @@ test('auth hashing, session signing, and clean seeding produce admin only with z
   assert.ok(verified);
   assert.equal(verified.sub, 'u-admin');
   assert.equal(verified.role, 'admin');
+
+  const mediaToken = signMediaToken('u-admin');
+  assert.deepEqual(verifyMediaToken(mediaToken), { sub: 'u-admin' });
+  assert.equal(verifySessionToken(mediaToken), null);
+  assert.equal(verifyMediaToken(token), null);
 
   const parts = token.split('.');
   const tamperedToken = `${parts[0]}.${parts[1].slice(0, -2)}XX`;

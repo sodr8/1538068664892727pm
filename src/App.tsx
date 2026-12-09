@@ -30,6 +30,7 @@ import { NowPlayingPanel } from './components/NowPlayingPanel';
 import { NowPlayingSheet } from './components/NowPlayingSheet';
 import { AddToCollectionModal } from './components/AddToCollectionModal';
 import { AccountModal } from './components/AccountModal';
+import { LoginPage } from './components/LoginPage';
 import { SongRequestModal } from './components/SongRequestModal';
 
 type AppTab = 'discover' | 'search' | 'collections' | 'admin';
@@ -176,7 +177,7 @@ export default function App() {
       setCurrentSongId(song.id);
       setCurrentTime(0);
       setDuration(song.durationSec);
-      audio.src = song.audioUrl;
+      audio.src = api.resolveMediaUrl(song.audioUrl) || song.audioUrl;
       audio.volume = volume;
       audio.load();
       audio
@@ -298,11 +299,27 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    const audio = audioRef.current;
+    if (audio) {
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+    }
+    setIsPlaying(false);
+    setCurrentSongId(null);
+    setQueue([]);
+    setCurrentTime(0);
+    setDuration(0);
+    setAccountModalOpen(false);
+    setNowPlayingOpen(false);
+    setSongRequestModalOpen(false);
+    setCollectionModalSong(null);
+    setRightPanelOpen(false);
+    setNavHistory([INITIAL_NAV]);
+    setNavIndex(0);
+    applyNavSnapshot(INITIAL_NAV);
     const next = await api.logoutAccount();
     setData(next);
-    if (activeTab === 'admin') {
-      setActiveTab('discover');
-    }
   };
 
   const handleSavePreferences = async (preferredGenres: string[]) => {
@@ -447,6 +464,7 @@ export default function App() {
   // Global keyboard shortcut: Ctrl+K / Cmd+K or / focuses Spotify search bar
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!data?.currentUser) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
       if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') || (e.key === '/' && !isTyping)) {
@@ -457,7 +475,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [data?.currentUser]);
 
   const navigateHome = () => {
     pushNav(INITIAL_NAV);
@@ -544,24 +562,34 @@ export default function App() {
     );
   }
 
+  if (!data.currentUser) {
+    return (
+      <LoginPage
+        requiresAdminSetup={data.requiresAdminSetup}
+        darkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode((d) => !d)}
+        onLogin={handleLogin}
+        onSetupAdmin={handleSetupAdmin}
+      />
+    );
+  }
+
   const currentUser = data.currentUser;
-  const isAdmin = currentUser?.role === 'admin';
-  const displayName = currentUser?.name ?? 'Gast';
-  const favoriteSongIds = currentUser?.favoriteSongIds ?? [];
-  const myRequests = currentUser
-    ? data.songRequests.filter((r) => r.requestedById === currentUser.id)
-    : [];
+  const isAdmin = currentUser.role === 'admin';
+  const displayName = currentUser.name;
+  const favoriteSongIds = currentUser.favoriteSongIds ?? [];
+  const myRequests = data.songRequests.filter((r) => r.requestedById === currentUser.id);
   const pendingAdminRequests = data.songRequests.filter((r) => r.status === 'pending').length;
 
   const mobileNavItems: { id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'discover', label: 'Entdecken', icon: Compass },
     { id: 'search', label: 'Suche', icon: Search },
     { id: 'collections', label: 'Bibliothek', icon: FolderHeart },
-    { id: 'admin', label: 'Admin', icon: ShieldCheck },
+    ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin', icon: ShieldCheck }] : []),
   ];
 
   const mainMobileBottomPadding = currentSong ? 'pb-36 md:pb-6' : 'pb-20 md:pb-6';
-  const userInitial = currentUser?.name.trim().charAt(0).toUpperCase() || 'G';
+  const userInitial = currentUser.name.trim().charAt(0).toUpperCase() || 'A';
 
   return (
     <div className="min-h-screen md:h-screen md:flex md:flex-col md:overflow-hidden bg-[var(--md-canvas)] text-[var(--md-on-surface)]">
@@ -704,43 +732,35 @@ export default function App() {
             <span className="hidden lg:inline">Song anfragen</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => navigateToTab('admin')}
-            aria-current={activeTab === 'admin' ? 'page' : undefined}
-            className={`inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'admin'
-                ? 'bg-[var(--md-primary)] text-white'
-                : 'bg-[var(--md-surface-container-low)] text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-high)]'
-            }`}
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>Admin</span>
-            {isAdmin && pendingAdminRequests > 0 && (
-              <span className="font-mono-tabular opacity-85">({pendingAdminRequests})</span>
-            )}
-          </button>
-
-          {currentUser ? (
+          {isAdmin && (
             <button
               type="button"
-              onClick={() => setAccountModalOpen(true)}
-              aria-label={`Konto und Geschmack: ${displayName}`}
-              className="w-11 h-11 p-1.5 rounded-full bg-[var(--md-surface-container-low)] hover:scale-105 transition-transform shrink-0 flex items-center justify-center"
+              onClick={() => navigateToTab('admin')}
+              aria-current={activeTab === 'admin' ? 'page' : undefined}
+              className={`inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'admin'
+                  ? 'bg-[var(--md-primary)] text-white'
+                  : 'bg-[var(--md-surface-container-low)] text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-high)]'
+              }`}
             >
-              <span className="w-full h-full rounded-full bg-[var(--md-primary)] text-white flex items-center justify-center text-xs font-bold">
-                {userInitial}
-              </span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setAccountModalOpen(true)}
-              className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-full bg-[var(--md-on-surface)] text-[var(--md-canvas)] text-xs font-semibold hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
-            >
-              <span>{data.requiresAdminSetup ? 'Admin einrichten' : 'Anmelden'}</span>
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Admin</span>
+              {pendingAdminRequests > 0 && (
+                <span className="font-mono-tabular opacity-85">({pendingAdminRequests})</span>
+              )}
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setAccountModalOpen(true)}
+            aria-label={`Konto und Geschmack: ${displayName}`}
+            className="w-11 h-11 p-1.5 rounded-full bg-[var(--md-surface-container-low)] hover:scale-105 transition-transform shrink-0 flex items-center justify-center"
+          >
+            <span className="w-full h-full rounded-full bg-[var(--md-primary)] text-white flex items-center justify-center text-xs font-bold">
+              {userInitial}
+            </span>
+          </button>
         </div>
       </header>
 
@@ -1239,7 +1259,9 @@ export default function App() {
       {/* Mobile Fixed Bottom Navigation Bar (< md) */}
       <nav
         aria-label="Mobile Navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-[58px] pb-safe glass-panel border-t border-[var(--md-outline)] grid grid-cols-4 items-center"
+        className={`md:hidden fixed bottom-0 left-0 right-0 z-40 h-[58px] pb-safe glass-panel border-t border-[var(--md-outline)] grid items-center ${
+          isAdmin ? 'grid-cols-4' : 'grid-cols-3'
+        }`}
       >
         {mobileNavItems.map((item) => {
           const Icon = item.icon;

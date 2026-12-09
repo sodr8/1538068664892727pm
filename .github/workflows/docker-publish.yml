@@ -242,7 +242,11 @@ jobs:
           rm -rf "$TMP_WORK"
 
           AUDIO_URL=$(node -e "const d=JSON.parse(process.argv[1]); if(d.song.title!=='CI Rauchtest'||d.song.genre!=='Electronic'||d.song.bpm!==120||!d.song.lyrics.includes('Erste CI Zeile')) process.exit(1); console.log(d.song.audioUrl);" "$UPLOAD_JSON")
+          UNAUTH_MEDIA_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            "http://127.0.0.1:13000${AUDIO_URL}")
+          test "$UNAUTH_MEDIA_STATUS" = "401"
           STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer ${TOKEN}" \
             -H "Range: bytes=0-1023" \
             "http://127.0.0.1:13000${AUDIO_URL}")
           echo "Uploaded FLAC range status: $STATUS"

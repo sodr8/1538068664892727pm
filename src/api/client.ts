@@ -11,8 +11,9 @@ import type {
   UserStatus,
 } from '../types';
 
-// Keep auth token strictly in JS memory (never in localStorage or sessionStorage)
+// Keep auth & media tokens strictly in JS memory (never in localStorage or sessionStorage)
 let memoryAuthToken: string | null = null;
+let memoryMediaToken: string | null = null;
 
 export function getAuthToken(): string | null {
   return memoryAuthToken;
@@ -22,8 +23,20 @@ export function setAuthToken(token: string | null): void {
   memoryAuthToken = token && token.trim() ? token.trim() : null;
 }
 
+export function setMediaToken(token: string | null | undefined): void {
+  memoryMediaToken = token && token.trim() ? token.trim() : null;
+}
+
 export function clearAuthToken(): void {
   memoryAuthToken = null;
+  memoryMediaToken = null;
+}
+
+export function resolveMediaUrl(url?: string): string | undefined {
+  if (!url) return url;
+  if (!url.startsWith('/media/') || !memoryMediaToken) return url;
+  const separator = url.includes('?') ? '&' : '?';
+  return `${url}${separator}mt=${encodeURIComponent(memoryMediaToken)}`;
 }
 
 function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -34,15 +47,26 @@ function buildAuthHeaders(extra?: Record<string, string>): Record<string, string
   return headers;
 }
 
+function syncMediaTokenFromResponse(data: unknown): void {
+  if (!data || typeof data !== 'object') return;
+  const record = data as { mediaToken?: unknown; bootstrap?: { mediaToken?: unknown } };
+  if (typeof record.mediaToken === 'string') {
+    setMediaToken(record.mediaToken);
+  } else if (record.bootstrap && typeof record.bootstrap.mediaToken === 'string') {
+    setMediaToken(record.bootstrap.mediaToken);
+  }
+}
+
 async function handleJsonResponse<T>(res: Response, clearTokenOn401 = true): Promise<T> {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401 && clearTokenOn401) {
-      memoryAuthToken = null;
+      clearAuthToken();
     }
     const message = typeof data?.error === 'string' ? data.error : `Anfrage fehlgeschlagen (${res.status})`;
     throw new Error(message);
   }
+  syncMediaTokenFromResponse(data);
   return data as T;
 }
 
@@ -65,6 +89,7 @@ export async function setupAdminAccount(payload: {
   });
   const data = await handleJsonResponse<AuthSessionResponse>(res, false);
   setAuthToken(data.token);
+  setMediaToken(data.bootstrap.mediaToken);
   return data;
 }
 
@@ -79,6 +104,7 @@ export async function loginAccount(payload: {
   });
   const data = await handleJsonResponse<AuthSessionResponse>(res, false);
   setAuthToken(data.token);
+  setMediaToken(data.bootstrap.mediaToken);
   return data;
 }
 

@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Disc3 } from 'lucide-react';
+import { resolveMediaUrl } from '../api/client';
 
 interface ArtworkCoverProps {
   src?: string;
@@ -26,11 +27,16 @@ export const ArtworkCover: React.FC<ArtworkCoverProps> = ({
   className = '',
   size = 'md',
 }) => {
+  const resolvedSrc = resolveMediaUrl(src);
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [resolvedSrc]);
 
   const sizeClass = SIZE_CLASSES[size];
 
-  if (!src || failed) {
+  if (!resolvedSrc || failed) {
     return (
       <div
         className={`relative overflow-hidden flex flex-col items-center justify-center bg-[var(--md-surface-container-high)] text-[var(--md-on-surface)] shrink-0 ${sizeClass} ${className}`}
@@ -50,9 +56,9 @@ export const ArtworkCover: React.FC<ArtworkCoverProps> = ({
     );
   }
 
-  const cropClass = src.includes('album_nachtschicht')
+  const cropClass = resolvedSrc.includes('album_nachtschicht')
     ? 'scale-[1.18]'
-    : src.includes('album_stadtregen')
+    : resolvedSrc.includes('album_stadtregen')
       ? 'scale-[1.06]'
       : '';
 
@@ -61,7 +67,7 @@ export const ArtworkCover: React.FC<ArtworkCoverProps> = ({
       className={`relative overflow-hidden bg-[var(--md-surface-container-high)] shrink-0 ${sizeClass} ${className}`}
     >
       <img
-        src={src}
+        src={resolvedSrc}
         alt={alt}
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}

@@ -104,6 +104,7 @@ export interface TasteProfile {
 export interface BootstrapPayload {
   currentUser: User | null;
   requiresAdminSetup: boolean;
+  mediaToken?: string;
   users: User[];
   albums: Album[];
   songs: Song[];

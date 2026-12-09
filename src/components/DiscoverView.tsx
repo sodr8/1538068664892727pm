@@ -10,12 +10,11 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import type { Album, PersonalizedPlaylist, Song, TasteProfile } from '../types';
-import { detectAudioFormat } from '../utils/audioMetadata';
 import { formatTotalRuntime } from '../utils/format';
 import { ArtworkCover } from './ArtworkCover';
 import { TrackRow } from './TrackRow';
 
-type HomeFilter = 'all' | 'playlists' | 'albums' | 'flac';
+type HomeFilter = 'all' | 'playlists' | 'albums';
 
 interface DiscoverViewProps {
   userName: string;
@@ -75,12 +74,9 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   }, [songs]);
 
   const filteredSongs = useMemo(() => {
-    let base = genreFilter === 'Alle' ? songs : songs.filter((s) => s.genre === genreFilter);
-    if (homeFilter === 'flac') {
-      base = base.filter((s) => (s.audioFormat || detectAudioFormat(s.audioUrl)) === 'FLAC');
-    }
+    const base = genreFilter === 'Alle' ? songs : songs.filter((s) => s.genre === genreFilter);
     return [...base].sort((a, b) => b.playCount - a.playCount);
-  }, [songs, genreFilter, homeFilter]);
+  }, [songs, genreFilter]);
 
   const selectedAlbum = selectedAlbumId ? albumById.get(selectedAlbumId) ?? null : null;
   const selectedPlaylist = selectedPlaylistId
@@ -364,7 +360,6 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
               { id: 'all', label: 'Alle' },
               { id: 'playlists', label: 'Playlists' },
               { id: 'albums', label: 'Alben' },
-              { id: 'flac', label: 'Lossless FLAC' },
             ] as const
           ).map((item) => {
             const active = homeFilter === item.id;
@@ -643,7 +638,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
         <section className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[var(--md-on-surface)]">
-              {homeFilter === 'flac' ? 'Studio-Master in FLAC' : 'Alle Titel'}
+              Alle Titel
             </h2>
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1">
               {genres.map((genre) => {

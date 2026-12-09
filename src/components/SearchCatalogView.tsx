@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Clock, Play, PlusCircle, Search, X } from 'lucide-react';
 import type { Album, Song } from '../types';
+import { resolveMediaUrl } from '../api/client';
 import { detectAudioFormat, formatAudioSpec } from '../utils/audioMetadata';
 import { ArtworkCover } from './ArtworkCover';
 import { TrackRow } from './TrackRow';
@@ -175,7 +176,7 @@ export const SearchCatalogView: React.FC<SearchCatalogViewProps> = ({
                   </span>
                   {cover && (
                     <img
-                      src={cover}
+                      src={resolveMediaUrl(cover)}
                       alt=""
                       aria-hidden="true"
                       referrerPolicy="no-referrer"
