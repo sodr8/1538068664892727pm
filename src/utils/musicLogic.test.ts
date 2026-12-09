@@ -107,8 +107,8 @@ const sampleSongs: Song[] = [
 
 const sampleUser: User = {
   id: 'u-listener',
-  name: 'Ryan Luntzen',
-  email: 'ryan@pizzaschleppa.de',
+  name: 'Testnutzer',
+  email: 'testnutzer@pizzaschleppa.local',
   role: 'listener',
   status: 'active',
   preferredGenres: ['Ambient'],
@@ -196,7 +196,7 @@ test('song request helpers validate, sort by priority, and format status labels'
     {
       id: 'r1',
       requestedById: 'u1',
-      requestedByName: 'Ryan',
+      requestedByName: 'Testnutzer',
       title: 'Alt',
       artist: 'A',
       albumHint: '',
@@ -211,7 +211,7 @@ test('song request helpers validate, sort by priority, and format status labels'
     {
       id: 'r2',
       requestedById: 'u1',
-      requestedByName: 'Ryan',
+      requestedByName: 'Testnutzer',
       title: 'Neu',
       artist: 'B',
       albumHint: '',
@@ -276,5 +276,46 @@ test('FLAC encoder & binary parser extract STREAMINFO, duration, and VORBIS_COMM
     'FLAC · 16 Bit / 44,1 kHz'
   );
   assert.equal(parseAudioFileBytes(flacBytes, 'probe.bin').format, 'FLAC');
+});
+
+import {
+  hashPassword,
+  sanitizeUser,
+  signSessionToken,
+  verifyPassword,
+  verifySessionToken,
+} from '../server/auth';
+import { createInitialDatabaseState } from '../server/seedData';
+
+test('auth hashing, session signing, and admin-only seeding reject demo users and tampered tokens', () => {
+  const pwHash = hashPassword('SicheresPasswort99!');
+  assert.equal(verifyPassword('SicheresPasswort99!', pwHash), true);
+  assert.equal(verifyPassword('FalschesPasswort', pwHash), false);
+  assert.equal(verifyPassword('SicheresPasswort99!', undefined), false);
+
+  const token = signSessionToken({ id: 'u-admin', role: 'admin' });
+  const verified = verifySessionToken(token);
+  assert.ok(verified);
+  assert.equal(verified.sub, 'u-admin');
+  assert.equal(verified.role, 'admin');
+
+  // Tampering with token payload or signature must fail verification
+  const parts = token.split('.');
+  const tamperedToken = `${parts[0]}.${parts[1].slice(0, -2)}XX`;
+  assert.equal(verifySessionToken(tamperedToken), null);
+
+  const dbState = createInitialDatabaseState({
+    name: 'root-admin',
+    email: 'root@pizzaschleppa.local',
+    passwordHash: pwHash,
+  });
+  assert.equal(dbState.users.length, 1);
+  assert.equal(dbState.users[0].id, 'u-admin');
+  assert.equal(dbState.users[0].role, 'admin');
+  assert.equal(dbState.users[0].name, 'root-admin');
+  assert.equal(dbState.songRequests.length, 0);
+
+  const publicAdmin = sanitizeUser(dbState.users[0]);
+  assert.equal('passwordHash' in publicAdmin, false);
 });
 

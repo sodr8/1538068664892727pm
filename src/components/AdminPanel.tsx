@@ -78,6 +78,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('songs');
   const [bannerMessage, setBannerMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const currentActorId = data.currentUser?.id ?? 'u-admin';
 
   const albumById = useMemo(() => new Map(data.albums.map((a) => [a.id, a])), [data.albums]);
 
@@ -209,7 +210,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       fd.append('musicalKey', uploadKey);
       fd.append('lyrics', uploadLyrics);
       fd.append('synthStyle', uploadSynthStyle);
-      fd.append('uploadedBy', data.currentUser.id);
+      fd.append('uploadedBy', currentActorId);
       if (uploadDurationSec && uploadDurationSec > 0) {
         fd.append('durationSec', String(uploadDurationSec));
       }
@@ -270,7 +271,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           .split(',')
           .map((m) => m.trim())
           .filter(Boolean),
-        actorId: data.currentUser.id,
+        actorId: currentActorId,
       });
       onDataUpdated(res.bootstrap);
       setEditingSong(null);
@@ -320,7 +321,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       fd.append('genre', newAlbGenre);
       fd.append('description', newAlbDesc.trim());
       fd.append('coverUrl', newAlbCoverUrl);
-      fd.append('actorId', data.currentUser.id);
+      fd.append('actorId', currentActorId);
       if (newAlbCoverFile) fd.append('coverFile', newAlbCoverFile);
 
       const res = await api.createAlbum(fd);
@@ -350,7 +351,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     const res = await api.updateAlbum(album.id, {
       trackOrder: nextOrder,
-      actorId: data.currentUser.id,
+      actorId: currentActorId,
     });
     onDataUpdated(res.bootstrap);
     setBannerMessage({ type: 'ok', text: `Titelreihenfolge für „${album.title}“ gespeichert.` });
@@ -387,7 +388,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleSaveLyrics = async () => {
     if (!activeLyricsSong) return;
     try {
-      const res = await api.updateSongLyrics(activeLyricsSong.id, lyricsDraft, data.currentUser.id);
+      const res = await api.updateSongLyrics(activeLyricsSong.id, lyricsDraft, currentActorId);
       onDataUpdated(res.bootstrap);
       setBannerMessage({ type: 'ok', text: `Lyrics für „${activeLyricsSong.title}“ gespeichert.` });
     } catch (err) {
@@ -406,6 +407,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [showNewUserForm, setShowNewUserForm] = useState(false);
   const [newUserName, setNewUserName] = useState('');
   const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserPassword, setNewUserPassword] = useState('');
   const [newUserRole, setNewUserRole] = useState<UserRole>('listener');
   const [newUserGenres, setNewUserGenres] = useState('Ambient, Indie');
 
@@ -424,20 +426,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setBannerMessage({ type: 'err', text: 'Name und E-Mail-Adresse sind erforderlich.' });
       return;
     }
+    if (newUserPassword.length < 8) {
+      setBannerMessage({ type: 'err', text: 'Bitte ein Initialpasswort mit mindestens 8 Zeichen festlegen.' });
+      return;
+    }
     try {
       const res = await api.createUser({
         name: newUserName.trim(),
         email: newUserEmail.trim(),
+        password: newUserPassword,
         role: newUserRole,
         preferredGenres: newUserGenres
           .split(',')
           .map((g) => g.trim())
           .filter(Boolean),
-        actorId: data.currentUser.id,
+        actorId: currentActorId,
       });
       onDataUpdated(res.bootstrap);
       setNewUserName('');
       setNewUserEmail('');
+      setNewUserPassword('');
       setShowNewUserForm(false);
       setBannerMessage({ type: 'ok', text: `Konto für ${res.user.name} erstellt.` });
     } catch (err) {
@@ -451,7 +459,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleToggleUserRole = async (user: User) => {
     try {
       const nextRole: UserRole = user.role === 'admin' ? 'listener' : 'admin';
-      const res = await api.updateUser(user.id, { role: nextRole, actorId: data.currentUser.id });
+      const res = await api.updateUser(user.id, { role: nextRole, actorId: currentActorId });
       onDataUpdated(res.bootstrap);
       setBannerMessage({
         type: 'ok',
@@ -468,7 +476,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleToggleUserStatus = async (user: User) => {
     try {
       const nextStatus = user.status === 'active' ? 'suspended' : 'active';
-      const res = await api.updateUser(user.id, { status: nextStatus, actorId: data.currentUser.id });
+      const res = await api.updateUser(user.id, { status: nextStatus, actorId: currentActorId });
       onDataUpdated(res.bootstrap);
       setBannerMessage({
         type: 'ok',
@@ -517,7 +525,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const res = await api.updateSongRequest(reqItem.id, {
         status,
         adminNote,
-        actorId: data.currentUser.id,
+        actorId: currentActorId,
       });
       onDataUpdated(res.bootstrap);
       setBannerMessage({
@@ -805,7 +813,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               <button
                                 type="button"
                                 onClick={async () => {
-                                  const next = await api.deleteSong(song.id, data.currentUser.id);
+                                  const next = await api.deleteSong(song.id, currentActorId);
                                   onDataUpdated(next);
                                   setBannerMessage({ type: 'ok', text: `Titel „${song.title}“ gelöscht.` });
                                 }}
@@ -1001,7 +1009,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                   onClick={async () => {
                                     const next = await api.deleteSongRequest(
                                       reqItem.id,
-                                      data.currentUser.id
+                                      currentActorId
                                     );
                                     onDataUpdated(next);
                                     setBannerMessage({
@@ -1210,7 +1218,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         <button
                           type="button"
                           onClick={async () => {
-                            const next = await api.deleteAlbum(activeAlbum.id, data.currentUser.id);
+                            const next = await api.deleteAlbum(activeAlbum.id, currentActorId);
                             onDataUpdated(next);
                             setSelectedAlbumId(next.albums[0]?.id ?? '');
                             setBannerMessage({
@@ -1402,7 +1410,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <h2 className="font-display text-base font-semibold text-[var(--md-on-surface)]">
                     Neues Nutzerkonto anlegen
                   </h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
                     <div className="space-y-1">
                       <label htmlFor="new-user-name" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
                         Name
@@ -1410,9 +1418,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <input
                         id="new-user-name"
                         type="text"
+                        required
                         value={newUserName}
                         onChange={(e) => setNewUserName(e.target.value)}
-                        placeholder="Vollständiger Name"
+                        placeholder="Benutzername"
                         className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
                       />
                     </div>
@@ -1423,9 +1432,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <input
                         id="new-user-email"
                         type="email"
+                        required
                         value={newUserEmail}
                         onChange={(e) => setNewUserEmail(e.target.value)}
-                        placeholder="name@pizzaschleppa.de"
+                        placeholder="name@pizzaschleppa.local"
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="new-user-password" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Initialpasswort (min. 8)
+                      </label>
+                      <input
+                        id="new-user-password"
+                        type="password"
+                        required
+                        minLength={8}
+                        value={newUserPassword}
+                        onChange={(e) => setNewUserPassword(e.target.value)}
+                        placeholder="••••••••"
+                        autoComplete="new-password"
                         className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
                       />
                     </div>
@@ -1524,7 +1550,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <tbody className="divide-y divide-[var(--md-outline)]">
                     {filteredUsers.map((user) => {
                       const taste = computeTasteProfile(user, data.songs, data.collections);
-                      const isSelf = user.id === data.currentUser.id;
+                      const isSelf = user.id === currentActorId;
                       return (
                         <tr
                           key={user.id}
@@ -1585,7 +1611,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    const next = await api.deleteUser(user.id, data.currentUser.id);
+                                    const next = await api.deleteUser(user.id, currentActorId);
                                     onDataUpdated(next);
                                     setBannerMessage({ type: 'ok', text: `${user.name} entfernt.` });
                                   }}

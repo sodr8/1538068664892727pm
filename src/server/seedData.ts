@@ -1,8 +1,9 @@
-import type { Album, Collection, Song, SongRequest, User } from '../types';
+import type { Album, Collection, Song, SongRequest } from '../types';
 import type { SynthTrackSpec } from './audioSynth';
+import type { StoredUser } from './auth';
 
 export interface DatabaseState {
-  users: User[];
+  users: StoredUser[];
   albums: Album[];
   songs: Song[];
   collections: Collection[];
@@ -42,50 +43,25 @@ export const SEED_AUDIO_SPECS: SynthTrackSpec[] = [
   { filename: 'seed-mittagsruhe.wav', bpm: 88, baseFreq: 196.0, chordIntervals: [1, 1.2599, 1.4983, 1.7818], style: 'acoustic', durationSec: 24 },
 ];
 
-export function createInitialDatabaseState(): DatabaseState {
-  const users: User[] = [
-    {
-      id: 'u-lina',
-      name: 'Ryan Luntzen',
-      email: 'ryan@pizzaschleppa.de',
-      role: 'listener',
-      status: 'active',
-      preferredGenres: ['Ambient', 'Neo-Klassik', 'Indie'],
-      favoriteSongIds: ['s-1', 's-3', 's-9'],
-      playHistory: [
-        { songId: 's-1', playedAt: '2026-12-06T20:15:00Z', count: 6 },
-        { songId: 's-3', playedAt: '2026-12-06T21:04:00Z', count: 4 },
-        { songId: 's-9', playedAt: '2026-12-07T08:10:00Z', count: 3 },
-      ],
-      createdAt: '2026-09-14T10:00:00Z',
-    },
+export interface AdminSeedOptions {
+  name?: string;
+  email?: string;
+  passwordHash?: string;
+}
+
+export function createInitialDatabaseState(adminSeed?: AdminSeedOptions): DatabaseState {
+  const users: StoredUser[] = [
     {
       id: 'u-admin',
-      name: 'Jonas Lindner',
-      email: 'admin@pizzaschleppa.de',
+      name: adminSeed?.name?.trim() || 'admin',
+      email: adminSeed?.email?.trim().toLowerCase() || 'admin@pizzaschleppa.local',
       role: 'admin',
       status: 'active',
       preferredGenres: ['Electronic', 'Ambient', 'Indie'],
-      favoriteSongIds: ['s-5', 's-6', 's-1'],
-      playHistory: [
-        { songId: 's-5', playedAt: '2026-12-06T19:40:00Z', count: 7 },
-        { songId: 's-6', playedAt: '2026-12-07T07:55:00Z', count: 5 },
-      ],
-      createdAt: '2026-08-01T09:00:00Z',
-    },
-    {
-      id: 'u-timo',
-      name: 'Timo Hartmann',
-      email: 'timo@pizzaschleppa.de',
-      role: 'listener',
-      status: 'active',
-      preferredGenres: ['Electronic', 'Indie'],
-      favoriteSongIds: ['s-5', 's-7'],
-      playHistory: [
-        { songId: 's-5', playedAt: '2026-12-05T23:12:00Z', count: 8 },
-        { songId: 's-7', playedAt: '2026-12-06T16:30:00Z', count: 4 },
-      ],
-      createdAt: '2026-10-03T14:20:00Z',
+      favoriteSongIds: [],
+      playHistory: [],
+      createdAt: new Date().toISOString(),
+      passwordHash: adminSeed?.passwordHash,
     },
   ];
 
@@ -351,26 +327,6 @@ export function createInitialDatabaseState(): DatabaseState {
 
   const collections: Collection[] = [
     {
-      id: 'col-lina-1',
-      ownerId: 'u-lina',
-      name: 'Späte Fokussessions',
-      description: 'Ruhige Titel für konzentriertes Lesen und Gestaltung.',
-      isPrivate: true,
-      songIds: ['s-1', 's-3', 's-9'],
-      createdAt: '2026-11-20T19:00:00Z',
-      updatedAt: '2026-12-02T21:15:00Z',
-    },
-    {
-      id: 'col-lina-2',
-      ownerId: 'u-lina',
-      name: 'Regenspaziergang',
-      description: 'Mein privater Soundtrack für den Heimweg.',
-      isPrivate: true,
-      songIds: ['s-7', 's-2'],
-      createdAt: '2026-11-28T17:30:00Z',
-      updatedAt: '2026-12-05T18:45:00Z',
-    },
-    {
       id: 'col-admin-1',
       ownerId: 'u-admin',
       name: 'Mastering Referenz',
@@ -382,53 +338,7 @@ export function createInitialDatabaseState(): DatabaseState {
     },
   ];
 
-  const songRequests: SongRequest[] = [
-    {
-      id: 'req-1',
-      requestedById: 'u-lina',
-      requestedByName: 'Ryan Luntzen',
-      title: 'Abendlicht über dem Rhein',
-      artist: 'Klara Vogt',
-      albumHint: 'Nachtschicht (Erweiterung)',
-      genre: 'Ambient',
-      referenceUrl: 'https://klaravogt.example/abendlicht',
-      note: 'Wäre ideal für ruhige Abendsessions mit sanftem Klavier.',
-      status: 'pending',
-      adminNote: '',
-      createdAt: '2026-12-06T18:20:00Z',
-      updatedAt: '2026-12-06T18:20:00Z',
-    },
-    {
-      id: 'req-2',
-      requestedById: 'u-timo',
-      requestedByName: 'Timo Hartmann',
-      title: 'Kaltstart 94',
-      artist: 'Milo Brenner',
-      albumHint: 'Analog Herz B-Seiten',
-      genre: 'Electronic',
-      referenceUrl: '',
-      note: 'Treibender Modular-Track für Nachtpuls & Groove.',
-      status: 'approved',
-      adminNote: 'Mastering wird vorbereitet.',
-      createdAt: '2026-12-05T21:10:00Z',
-      updatedAt: '2026-12-06T11:00:00Z',
-    },
-    {
-      id: 'req-3',
-      requestedById: 'u-lina',
-      requestedByName: 'Ryan Luntzen',
-      title: 'Glasprisma',
-      artist: 'Nordpol Studio',
-      albumHint: 'Kaltes Licht',
-      genre: 'Neo-Klassik',
-      referenceUrl: '',
-      note: 'Bitte mit zeitsynchronem Text hinzufügen.',
-      status: 'uploaded',
-      adminNote: 'Im Album Kaltes Licht veröffentlicht.',
-      createdAt: '2026-12-01T14:00:00Z',
-      updatedAt: '2026-12-03T10:15:00Z',
-    },
-  ];
+  const songRequests: SongRequest[] = [];
 
   return { users, albums, songs, collections, songRequests };
 }

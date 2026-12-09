@@ -102,7 +102,8 @@ export interface TasteProfile {
 }
 
 export interface BootstrapPayload {
-  currentUser: User;
+  currentUser: User | null;
+  requiresAdminSetup: boolean;
   users: User[];
   albums: Album[];
   songs: Song[];
@@ -110,4 +111,9 @@ export interface BootstrapPayload {
   songRequests: SongRequest[];
   personalizedPlaylists: PersonalizedPlaylist[];
   tasteProfile: TasteProfile;
+}
+
+export interface AuthSessionResponse {
+  token: string;
+  bootstrap: BootstrapPayload;
 }

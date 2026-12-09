@@ -37,6 +37,9 @@ ENV NODE_ENV=production \
     PORT=3000 \
     DATA_DIR=/app/data \
     TRUST_PROXY=1 \
+    ADMIN_USER="" \
+    ADMIN_EMAIL="" \
+    ADMIN_PASSWORD="" \
     APP_VERSION="${APP_VERSION}" \
     GIT_SHA="${GIT_SHA}"
 

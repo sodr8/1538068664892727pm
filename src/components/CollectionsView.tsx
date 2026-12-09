@@ -53,7 +53,7 @@ interface CollectionsViewProps {
 }
 
 export const CollectionsView: React.FC<CollectionsViewProps> = ({
-  userName = 'Ryan Luntzen',
+  userName = 'Gast',
   collections,
   songs,
   albums,

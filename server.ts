@@ -2,12 +2,31 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
-import type { Album, BootstrapPayload, Collection, Song, SongRequest, SongRequestStatus, User, UserRole, UserStatus } from './src/types';
+import type {
+  Album,
+  BootstrapPayload,
+  Collection,
+  Song,
+  SongRequest,
+  SongRequestStatus,
+  User,
+  UserRole,
+  UserStatus,
+} from './src/types';
 import { computeTasteProfile, generatePersonalizedPlaylists } from './src/utils/recommendations';
 import { detectAudioFormat, parseAudioFileBytes } from './src/utils/audioMetadata';
 import { sortSongRequests } from './src/utils/songRequests';
 import { ensureSynthesizedTrack } from './src/server/audioSynth';
 import { createInitialDatabaseState, SEED_AUDIO_SPECS, type DatabaseState } from './src/server/seedData';
+import {
+  hashPassword,
+  resolveAdminEnvConfig,
+  sanitizeUser,
+  signSessionToken,
+  verifyPassword,
+  verifySessionToken,
+  type StoredUser,
+} from './src/server/auth';
 
 const PORT = Number.parseInt(process.env.PORT || '3000', 10) || 3000;
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
@@ -60,33 +79,93 @@ function enrichSongFormatMetadata(song: Song): void {
   }
 }
 
+function reconcileAdminFromEnv(state: DatabaseState): boolean {
+  const envConfig = resolveAdminEnvConfig();
+  let changed = false;
+
+  // Remove legacy unhashed demo accounts and orphaned demo artifacts
+  const legacyDemoIds = new Set(['u-lina', 'u-timo']);
+  const beforeUsers = state.users.length;
+  state.users = state.users.filter((u) => !legacyDemoIds.has(u.id) && (Boolean(u.passwordHash) || u.role === 'admin'));
+  if (state.users.length !== beforeUsers) changed = true;
+
+  const validUserIds = new Set(state.users.map((u) => u.id));
+  const beforeCols = state.collections.length;
+  state.collections = state.collections.filter((c) => validUserIds.has(c.ownerId));
+  if (state.collections.length !== beforeCols) changed = true;
+
+  const beforeReqs = state.songRequests.length;
+  state.songRequests = state.songRequests.filter((r) => validUserIds.has(r.requestedById));
+  if (state.songRequests.length !== beforeReqs) changed = true;
+
+  let admin = state.users.find((u) => u.id === 'u-admin') ?? state.users.find((u) => u.role === 'admin');
+  if (!admin) {
+    admin = {
+      id: 'u-admin',
+      name: envConfig.name,
+      email: envConfig.email,
+      role: 'admin',
+      status: 'active',
+      preferredGenres: ['Electronic', 'Ambient', 'Indie'],
+      favoriteSongIds: [],
+      playHistory: [],
+      createdAt: new Date().toISOString(),
+    };
+    state.users.unshift(admin);
+    changed = true;
+  }
+
+  if (admin.role !== 'admin') {
+    admin.role = 'admin';
+    changed = true;
+  }
+  if (admin.status !== 'active') {
+    admin.status = 'active';
+    changed = true;
+  }
+
+  // Sync admin identity from explicit env vars or replace legacy demo admin name
+  if (process.env.ADMIN_USER?.trim() && admin.name !== envConfig.name) {
+    admin.name = envConfig.name;
+    changed = true;
+  } else if (admin.name === 'Jonas Lindner') {
+    admin.name = envConfig.name;
+    changed = true;
+  }
+
+  if ((process.env.ADMIN_EMAIL?.trim() || process.env.ADMIN_USER?.trim()) && admin.email !== envConfig.email) {
+    admin.email = envConfig.email;
+    changed = true;
+  } else if (admin.name === 'admin' && admin.email === 'admin@pizzaschleppa.de' && envConfig.email) {
+    admin.email = envConfig.email;
+    changed = true;
+  }
+
+  // When ADMIN_PASSWORD env var is provided, it always overrides stored admin password hash
+  if (envConfig.password.length > 0 && !verifyPassword(envConfig.password, admin.passwordHash)) {
+    admin.passwordHash = hashPassword(envConfig.password);
+    changed = true;
+  }
+
+  return changed;
+}
+
 function loadDatabase(): DatabaseState {
   if (fs.existsSync(DB_PATH)) {
     try {
       const raw = fs.readFileSync(DB_PATH, 'utf-8');
       const parsed = JSON.parse(raw) as DatabaseState;
       if (Array.isArray(parsed.users) && Array.isArray(parsed.albums) && Array.isArray(parsed.songs)) {
+        if (!Array.isArray(parsed.collections)) {
+          parsed.collections = [];
+        }
         if (!Array.isArray(parsed.songRequests)) {
-          parsed.songRequests = createInitialDatabaseState().songRequests;
+          parsed.songRequests = [];
         }
         for (const s of parsed.songs) {
           enrichSongFormatMetadata(s);
         }
-        let migrated = false;
-        for (const u of parsed.users) {
-          if (u.id === 'u-lina' && u.name === 'Lina Weber') {
-            u.name = 'Ryan Luntzen';
-            u.email = 'ryan@pizzaschleppa.de';
-            migrated = true;
-          }
-        }
-        for (const r of parsed.songRequests) {
-          if (r.requestedById === 'u-lina' && r.requestedByName === 'Lina Weber') {
-            r.requestedByName = 'Ryan Luntzen';
-            migrated = true;
-          }
-        }
-        if (migrated) {
+        if (reconcileAdminFromEnv(parsed)) {
           saveDatabase(parsed);
         }
         return parsed;
@@ -95,7 +174,12 @@ function loadDatabase(): DatabaseState {
       // Fall back to fresh seed if file is corrupted
     }
   }
-  const initial = createInitialDatabaseState();
+  const envConfig = resolveAdminEnvConfig();
+  const initial = createInitialDatabaseState({
+    name: envConfig.name,
+    email: envConfig.email,
+    passwordHash: envConfig.password.length > 0 ? hashPassword(envConfig.password) : undefined,
+  });
   for (const s of initial.songs) {
     enrichSongFormatMetadata(s);
   }
@@ -111,29 +195,50 @@ function saveDatabase(state: DatabaseState): void {
 
 let db: DatabaseState = loadDatabase();
 
-function buildBootstrapPayload(userId?: string): BootstrapPayload {
-  const currentUser =
-    db.users.find((u) => u.id === userId && u.status === 'active') ??
-    db.users.find((u) => u.status === 'active') ??
-    db.users[0];
+function isAdminSetupRequired(): boolean {
+  if (resolveAdminEnvConfig().password.length > 0) return false;
+  return !db.users.some((u) => u.role === 'admin' && u.status === 'active' && Boolean(u.passwordHash));
+}
 
-  const userCollections = db.collections.filter((c) => c.ownerId === currentUser.id);
-  const tasteProfile = computeTasteProfile(currentUser, db.songs, db.collections);
+const GUEST_RECOMMENDATION_PROFILE: User = {
+  id: 'guest',
+  name: 'Gast',
+  email: '',
+  role: 'listener',
+  status: 'active',
+  preferredGenres: ['Ambient', 'Indie', 'Electronic'],
+  favoriteSongIds: [],
+  playHistory: [],
+  createdAt: '',
+};
+
+function buildBootstrapPayload(userId?: string | null): BootstrapPayload {
+  const activeUser = userId
+    ? db.users.find((u) => u.id === userId && u.status === 'active') ?? null
+    : null;
+
+  const profileSource = activeUser ? sanitizeUser(activeUser) : GUEST_RECOMMENDATION_PROFILE;
+  const userCollections = activeUser
+    ? db.collections.filter((c) => c.ownerId === activeUser.id)
+    : [];
+  const tasteProfile = computeTasteProfile(profileSource, db.songs, userCollections);
   const personalizedPlaylists = generatePersonalizedPlaylists(
-    currentUser,
+    profileSource,
     db.songs,
     db.albums,
-    db.collections
+    userCollections
   );
 
-  const visibleRequests =
-    currentUser.role === 'admin'
+  const visibleRequests = !activeUser
+    ? []
+    : activeUser.role === 'admin'
       ? sortSongRequests(db.songRequests)
-      : sortSongRequests(db.songRequests.filter((r) => r.requestedById === currentUser.id));
+      : sortSongRequests(db.songRequests.filter((r) => r.requestedById === activeUser.id));
 
   return {
-    currentUser,
-    users: db.users,
+    currentUser: activeUser ? sanitizeUser(activeUser) : null,
+    requiresAdminSetup: isAdminSetupRequired(),
+    users: activeUser?.role === 'admin' ? db.users.map(sanitizeUser) : [],
     albums: db.albums,
     songs: db.songs,
     collections: userCollections,
@@ -200,6 +305,38 @@ function resolveTrustProxy(rawValue: string | undefined): boolean | number | str
   return rawValue.trim();
 }
 
+interface AuthedRequest extends express.Request {
+  authUser?: StoredUser;
+}
+
+function resolveRequestUser(req: express.Request): StoredUser | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice('Bearer '.length).trim();
+  const payload = verifySessionToken(token);
+  if (!payload) return null;
+  const user = db.users.find((u) => u.id === payload.sub && u.status === 'active');
+  return user ?? null;
+}
+
+function requireAuth(req: AuthedRequest, res: express.Response, next: express.NextFunction): void {
+  const user = resolveRequestUser(req);
+  if (!user) {
+    res.status(401).json({ error: 'Anmeldung erforderlich.' });
+    return;
+  }
+  req.authUser = user;
+  next();
+}
+
+function requireAdmin(req: AuthedRequest, res: express.Response, next: express.NextFunction): void {
+  if (!req.authUser || req.authUser.role !== 'admin') {
+    res.status(403).json({ error: 'Administrator-Rechte erforderlich.' });
+    return;
+  }
+  next();
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
@@ -216,7 +353,7 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Origin', corsOrigin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range');
       if (req.method === 'OPTIONS') {
         res.status(204).end();
         return;
@@ -260,30 +397,109 @@ async function startServer() {
       uptimeSec: Math.round(process.uptime()),
       songs: db.songs.length,
       albums: db.albums.length,
+      requiresAdminSetup: isAdminSetupRequired(),
     });
   });
 
   app.get('/api/bootstrap', (req, res) => {
-    const userId = typeof req.query.userId === 'string' ? req.query.userId : undefined;
-    res.json(buildBootstrapPayload(userId));
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = resolveRequestUser(req);
+    res.json(buildBootstrapPayload(authUser?.id ?? null));
   });
 
-  app.post('/api/auth/switch', (req, res) => {
-    const { userId } = req.body as { userId?: string };
-    const found = db.users.find((u) => u.id === userId);
-    if (!found) {
-      res.status(404).json({ error: 'Nutzerkonto nicht gefunden.' });
+  app.post('/api/auth/setup-admin', (req, res) => {
+    if (!isAdminSetupRequired()) {
+      res.status(409).json({ error: 'Administrator-Konto ist bereits eingerichtet.' });
+      return;
+    }
+
+    const { username, email, password } = req.body as {
+      username?: string;
+      email?: string;
+      password?: string;
+    };
+
+    const trimmedName = (username ?? '').trim();
+    const trimmedEmail = (email ?? '').trim().toLowerCase();
+    const rawPassword = typeof password === 'string' ? password : '';
+
+    if (trimmedName.length < 2) {
+      res.status(400).json({ error: 'Benutzername muss mindestens 2 Zeichen lang sein.' });
+      return;
+    }
+    if (rawPassword.length < 8) {
+      res.status(400).json({ error: 'Passwort muss mindestens 8 Zeichen lang sein.' });
+      return;
+    }
+
+    let admin = db.users.find((u) => u.id === 'u-admin') ?? db.users.find((u) => u.role === 'admin');
+    if (!admin) {
+      admin = {
+        id: 'u-admin',
+        name: trimmedName,
+        email: trimmedEmail || `${trimmedName.toLowerCase().replace(/[^a-z0-9._-]/g, '') || 'admin'}@pizzaschleppa.local`,
+        role: 'admin',
+        status: 'active',
+        preferredGenres: ['Electronic', 'Ambient', 'Indie'],
+        favoriteSongIds: [],
+        playHistory: [],
+        createdAt: new Date().toISOString(),
+      };
+      db.users.unshift(admin);
+    } else {
+      admin.name = trimmedName;
+      admin.email =
+        trimmedEmail ||
+        (trimmedName.includes('@')
+          ? trimmedName.toLowerCase()
+          : `${trimmedName.toLowerCase().replace(/[^a-z0-9._-]/g, '') || 'admin'}@pizzaschleppa.local`);
+      admin.role = 'admin';
+      admin.status = 'active';
+    }
+
+    admin.passwordHash = hashPassword(rawPassword);
+    saveDatabase(db);
+
+    const token = signSessionToken(admin);
+    res.status(201).json({ token, bootstrap: buildBootstrapPayload(admin.id) });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const { identifier, password } = req.body as { identifier?: string; password?: string };
+    const normalized = (identifier ?? '').trim().toLowerCase();
+    const rawPassword = typeof password === 'string' ? password : '';
+
+    if (!normalized || !rawPassword) {
+      res.status(400).json({ error: 'Benutzername/E-Mail und Passwort eingeben.' });
+      return;
+    }
+
+    const found = db.users.find(
+      (u) => u.email.toLowerCase() === normalized || u.name.toLowerCase() === normalized
+    );
+    if (!found || !verifyPassword(rawPassword, found.passwordHash)) {
+      res.status(401).json({ error: 'Ungültige Anmeldedaten.' });
       return;
     }
     if (found.status === 'suspended') {
       res.status(403).json({ error: 'Dieses Konto ist derzeit deaktiviert.' });
       return;
     }
-    res.json(buildBootstrapPayload(found.id));
+
+    const token = signSessionToken(found);
+    res.json({ token, bootstrap: buildBootstrapPayload(found.id) });
   });
 
-  // Toggle favorite song for a user
-  app.post('/api/users/:id/favorites/toggle', (req, res) => {
+  app.post('/api/auth/logout', (_req, res) => {
+    res.status(204).end();
+  });
+
+  // Toggle favorite song for authenticated user
+  app.post('/api/users/:id/favorites/toggle', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.id !== req.params.id && req.authUser!.role !== 'admin') {
+      res.status(403).json({ error: 'Keine Berechtigung für dieses Nutzerkonto.' });
+      return;
+    }
     const user = db.users.find((u) => u.id === req.params.id);
     if (!user) {
       res.status(404).json({ error: 'Nutzer nicht gefunden.' });
@@ -302,11 +518,15 @@ async function startServer() {
       user.favoriteSongIds = [songId, ...user.favoriteSongIds];
     }
     saveDatabase(db);
-    res.json(buildBootstrapPayload(user.id));
+    res.json(buildBootstrapPayload(req.authUser!.id));
   });
 
-  // Record a play event
-  app.post('/api/users/:id/play', (req, res) => {
+  // Record a play event for authenticated user
+  app.post('/api/users/:id/play', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.id !== req.params.id && req.authUser!.role !== 'admin') {
+      res.status(403).json({ error: 'Keine Berechtigung für dieses Nutzerkonto.' });
+      return;
+    }
     const user = db.users.find((u) => u.id === req.params.id);
     const { songId } = req.body as { songId?: string };
     const song = db.songs.find((s) => s.id === songId);
@@ -325,11 +545,15 @@ async function startServer() {
       user.playHistory.unshift({ songId: song.id, playedAt: now, count: 1 });
     }
     saveDatabase(db);
-    res.json(buildBootstrapPayload(user.id));
+    res.json(buildBootstrapPayload(req.authUser!.id));
   });
 
   // Update user taste preferences
-  app.patch('/api/users/:id/preferences', (req, res) => {
+  app.patch('/api/users/:id/preferences', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.id !== req.params.id && req.authUser!.role !== 'admin') {
+      res.status(403).json({ error: 'Keine Berechtigung für dieses Nutzerkonto.' });
+      return;
+    }
     const user = db.users.find((u) => u.id === req.params.id);
     if (!user) {
       res.status(404).json({ error: 'Nutzer nicht gefunden.' });
@@ -340,22 +564,17 @@ async function startServer() {
       user.preferredGenres = preferredGenres.filter((g) => typeof g === 'string' && g.trim().length > 0).slice(0, 6);
     }
     saveDatabase(db);
-    res.json(buildBootstrapPayload(user.id));
+    res.json(buildBootstrapPayload(req.authUser!.id));
   });
 
   // Private collections CRUD
-  app.post('/api/collections', (req, res) => {
-    const { ownerId, name, description, songIds } = req.body as {
-      ownerId?: string;
+  app.post('/api/collections', requireAuth, (req: AuthedRequest, res) => {
+    const owner = req.authUser!;
+    const { name, description, songIds } = req.body as {
       name?: string;
       description?: string;
       songIds?: string[];
     };
-    const owner = db.users.find((u) => u.id === ownerId);
-    if (!owner) {
-      res.status(404).json({ error: 'Eigentümer nicht gefunden.' });
-      return;
-    }
     if (!name || !name.trim()) {
       res.status(400).json({ error: 'Bitte einen Playlist-Namen eingeben.' });
       return;
@@ -376,10 +595,14 @@ async function startServer() {
     res.status(201).json({ collection: newCol, bootstrap: buildBootstrapPayload(owner.id) });
   });
 
-  app.patch('/api/collections/:id', (req, res) => {
+  app.patch('/api/collections/:id', requireAuth, (req: AuthedRequest, res) => {
     const col = db.collections.find((c) => c.id === req.params.id);
     if (!col) {
       res.status(404).json({ error: 'Playlist nicht gefunden.' });
+      return;
+    }
+    if (col.ownerId !== req.authUser!.id) {
+      res.status(403).json({ error: 'Keine Berechtigung für diese Playlist.' });
       return;
     }
     const { name, description, addSongId, removeSongId, songIds } = req.body as {
@@ -407,29 +630,34 @@ async function startServer() {
     }
     col.updatedAt = new Date().toISOString();
     saveDatabase(db);
-    res.json({ collection: col, bootstrap: buildBootstrapPayload(col.ownerId) });
+    res.json({ collection: col, bootstrap: buildBootstrapPayload(req.authUser!.id) });
   });
 
-  app.delete('/api/collections/:id', (req, res) => {
+  app.delete('/api/collections/:id', requireAuth, (req: AuthedRequest, res) => {
     const col = db.collections.find((c) => c.id === req.params.id);
     if (!col) {
       res.status(404).json({ error: 'Playlist nicht gefunden.' });
       return;
     }
-    const ownerId = col.ownerId;
+    if (col.ownerId !== req.authUser!.id) {
+      res.status(403).json({ error: 'Keine Berechtigung für diese Playlist.' });
+      return;
+    }
     db.collections = db.collections.filter((c) => c.id !== req.params.id);
     saveDatabase(db);
-    res.json(buildBootstrapPayload(ownerId));
+    res.json(buildBootstrapPayload(req.authUser!.id));
   });
 
   // ADMIN ENDPOINTS: Songs Upload, Edit, Delete, Lyrics
   app.post(
     '/api/songs/upload',
+    requireAuth,
+    requireAdmin,
     upload.fields([
       { name: 'audioFile', maxCount: 1 },
       { name: 'coverFile', maxCount: 1 },
     ]),
-    (req, res) => {
+    (req: AuthedRequest, res) => {
       const files = req.files as Record<string, Express.Multer.File[]> | undefined;
       const audioFile = files?.audioFile?.[0];
       const coverFile = files?.coverFile?.[0];
@@ -541,7 +769,7 @@ async function startServer() {
         lyrics: (lyrics || '').trim(),
         explicit: explicit === 'true',
         playCount: 0,
-        uploadedBy: uploadedBy || 'u-admin',
+        uploadedBy: req.authUser!.id,
         createdAt: new Date().toISOString(),
       };
 
@@ -558,11 +786,11 @@ async function startServer() {
         }
       }
       saveDatabase(db);
-      res.status(201).json({ song: newSong, bootstrap: buildBootstrapPayload(uploadedBy) });
+      res.status(201).json({ song: newSong, bootstrap: buildBootstrapPayload(req.authUser!.id) });
     }
   );
 
-  app.patch('/api/songs/:id', (req, res) => {
+  app.patch('/api/songs/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     const song = db.songs.find((s) => s.id === req.params.id);
     if (!song) {
       res.status(404).json({ error: 'Titel nicht gefunden.' });
@@ -595,22 +823,22 @@ async function startServer() {
     }
 
     saveDatabase(db);
-    res.json({ song, bootstrap: buildBootstrapPayload(req.body.actorId) });
+    res.json({ song, bootstrap: buildBootstrapPayload(req.authUser!.id) });
   });
 
-  app.put('/api/songs/:id/lyrics', (req, res) => {
+  app.put('/api/songs/:id/lyrics', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     const song = db.songs.find((s) => s.id === req.params.id);
     if (!song) {
       res.status(404).json({ error: 'Titel nicht gefunden.' });
       return;
     }
-    const { lyrics, actorId } = req.body as { lyrics?: string; actorId?: string };
+    const { lyrics } = req.body as { lyrics?: string };
     song.lyrics = typeof lyrics === 'string' ? lyrics : '';
     saveDatabase(db);
-    res.json({ song, bootstrap: buildBootstrapPayload(actorId) });
+    res.json({ song, bootstrap: buildBootstrapPayload(req.authUser!.id) });
   });
 
-  app.delete('/api/songs/:id', (req, res) => {
+  app.delete('/api/songs/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     const song = db.songs.find((s) => s.id === req.params.id);
     if (!song) {
       res.status(404).json({ error: 'Titel nicht gefunden.' });
@@ -628,13 +856,12 @@ async function startServer() {
       user.playHistory = user.playHistory.filter((p) => p.songId !== req.params.id);
     }
     saveDatabase(db);
-    const actorId = typeof req.query.actorId === 'string' ? req.query.actorId : undefined;
-    res.json(buildBootstrapPayload(actorId));
+    res.json(buildBootstrapPayload(req.authUser!.id));
   });
 
   // ADMIN ENDPOINTS: Albums CRUD
-  app.post('/api/albums', upload.single('coverFile'), (req, res) => {
-    const { title, artist, releaseYear, genre, description, coverUrl, accentHue, actorId } = req.body as Record<string, string>;
+  app.post('/api/albums', requireAuth, requireAdmin, upload.single('coverFile'), (req: AuthedRequest, res) => {
+    const { title, artist, releaseYear, genre, description, coverUrl, accentHue } = req.body as Record<string, string>;
     if (!title?.trim() || !artist?.trim() || !genre?.trim()) {
       res.status(400).json({ error: 'Albumtitel, Interpret und Genre sind erforderlich.' });
       return;
@@ -653,18 +880,16 @@ async function startServer() {
     };
     db.albums.unshift(newAlbum);
     saveDatabase(db);
-    res.status(201).json({ album: newAlbum, bootstrap: buildBootstrapPayload(actorId) });
+    res.status(201).json({ album: newAlbum, bootstrap: buildBootstrapPayload(req.authUser!.id) });
   });
 
-  app.patch('/api/albums/:id', (req, res) => {
+  app.patch('/api/albums/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     const album = db.albums.find((a) => a.id === req.params.id);
     if (!album) {
       res.status(404).json({ error: 'Album nicht gefunden.' });
       return;
     }
-    const { title, artist, releaseYear, genre, description, accentHue, trackOrder, actorId } = req.body as Partial<Album> & {
-      actorId?: string;
-    };
+    const { title, artist, releaseYear, genre, description, accentHue, trackOrder } = req.body as Partial<Album>;
     if (typeof title === 'string' && title.trim()) album.title = title.trim();
     if (typeof artist === 'string' && artist.trim()) album.artist = artist.trim();
     if (typeof genre === 'string' && genre.trim()) album.genre = genre.trim();
@@ -679,10 +904,10 @@ async function startServer() {
       });
     }
     saveDatabase(db);
-    res.json({ album, bootstrap: buildBootstrapPayload(actorId) });
+    res.json({ album, bootstrap: buildBootstrapPayload(req.authUser!.id) });
   });
 
-  app.delete('/api/albums/:id', (req, res) => {
+  app.delete('/api/albums/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     if (db.albums.length <= 1) {
       res.status(400).json({ error: 'Mindestens ein Album muss im Katalog verbleiben.' });
       return;
@@ -703,60 +928,73 @@ async function startServer() {
     }
     db.albums = db.albums.filter((a) => a.id !== req.params.id);
     saveDatabase(db);
-    const actorId = typeof req.query.actorId === 'string' ? req.query.actorId : undefined;
-    res.json(buildBootstrapPayload(actorId));
+    res.json(buildBootstrapPayload(req.authUser!.id));
   });
 
   // ADMIN ENDPOINTS: User Management
-  app.post('/api/users', (req, res) => {
-    const { name, email, role, preferredGenres, actorId } = req.body as {
+  app.post('/api/users', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const { name, email, password, role, preferredGenres } = req.body as {
       name?: string;
       email?: string;
+      password?: string;
       role?: UserRole;
       preferredGenres?: string[];
-      actorId?: string;
     };
     if (!name?.trim() || !email?.trim()) {
       res.status(400).json({ error: 'Name und E-Mail-Adresse sind erforderlich.' });
       return;
     }
-    if (db.users.some((u) => u.email.toLowerCase() === email.trim().toLowerCase())) {
-      res.status(409).json({ error: 'Ein Konto mit dieser E-Mail existiert bereits.' });
+    if (typeof password !== 'string' || password.length < 8) {
+      res.status(400).json({ error: 'Ein Initialpasswort mit mindestens 8 Zeichen ist erforderlich.' });
       return;
     }
-    const newUser: User = {
+    const normalizedEmail = email.trim().toLowerCase();
+    const normalizedName = name.trim().toLowerCase();
+    if (db.users.some((u) => u.email.toLowerCase() === normalizedEmail || u.name.toLowerCase() === normalizedName)) {
+      res.status(409).json({ error: 'Ein Konto mit diesem Namen oder dieser E-Mail existiert bereits.' });
+      return;
+    }
+    const newUser: StoredUser = {
       id: `u-${Date.now()}`,
       name: name.trim(),
-      email: email.trim().toLowerCase(),
+      email: normalizedEmail,
       role: role === 'admin' ? 'admin' : 'listener',
       status: 'active',
       preferredGenres: Array.isArray(preferredGenres) && preferredGenres.length > 0 ? preferredGenres : ['Ambient', 'Indie'],
       favoriteSongIds: [],
       playHistory: [],
       createdAt: new Date().toISOString(),
+      passwordHash: hashPassword(password),
     };
     db.users.push(newUser);
     saveDatabase(db);
-    res.status(201).json({ user: newUser, bootstrap: buildBootstrapPayload(actorId) });
+    res.status(201).json({ user: sanitizeUser(newUser), bootstrap: buildBootstrapPayload(req.authUser!.id) });
   });
 
-  app.patch('/api/users/:id', (req, res) => {
+  app.patch('/api/users/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     const user = db.users.find((u) => u.id === req.params.id);
     if (!user) {
       res.status(404).json({ error: 'Nutzerkonto nicht gefunden.' });
       return;
     }
-    const { name, email, role, status, preferredGenres, actorId } = req.body as {
+    const { name, email, password, role, status, preferredGenres } = req.body as {
       name?: string;
       email?: string;
+      password?: string;
       role?: UserRole;
       status?: UserStatus;
       preferredGenres?: string[];
-      actorId?: string;
     };
 
     if (typeof name === 'string' && name.trim()) user.name = name.trim();
     if (typeof email === 'string' && email.trim()) user.email = email.trim().toLowerCase();
+    if (typeof password === 'string' && password.length > 0) {
+      if (password.length < 8) {
+        res.status(400).json({ error: 'Neues Passwort muss mindestens 8 Zeichen lang sein.' });
+        return;
+      }
+      user.passwordHash = hashPassword(password);
+    }
     if (role === 'admin' || role === 'listener') {
       // Prevent locking out the last active admin
       if (user.role === 'admin' && role === 'listener') {
@@ -783,10 +1021,10 @@ async function startServer() {
     }
 
     saveDatabase(db);
-    res.json({ user, bootstrap: buildBootstrapPayload(actorId) });
+    res.json({ user: sanitizeUser(user), bootstrap: buildBootstrapPayload(req.authUser!.id) });
   });
 
-  app.delete('/api/users/:id', (req, res) => {
+  app.delete('/api/users/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     const target = db.users.find((u) => u.id === req.params.id);
     if (!target) {
       res.status(404).json({ error: 'Nutzer nicht gefunden.' });
@@ -802,14 +1040,13 @@ async function startServer() {
     db.users = db.users.filter((u) => u.id !== target.id);
     db.collections = db.collections.filter((c) => c.ownerId !== target.id);
     saveDatabase(db);
-    const actorId = typeof req.query.actorId === 'string' ? req.query.actorId : undefined;
-    res.json(buildBootstrapPayload(actorId));
+    res.json(buildBootstrapPayload(req.authUser!.id));
   });
 
   // SONG UPLOAD REQUESTS (Users request songs, Admins review & fulfill)
-  app.post('/api/song-requests', (req, res) => {
-    const { requestedById, title, artist, albumHint, genre, referenceUrl, note } = req.body as {
-      requestedById?: string;
+  app.post('/api/song-requests', requireAuth, (req: AuthedRequest, res) => {
+    const requester = req.authUser!;
+    const { title, artist, albumHint, genre, referenceUrl, note } = req.body as {
       title?: string;
       artist?: string;
       albumHint?: string;
@@ -818,11 +1055,6 @@ async function startServer() {
       note?: string;
     };
 
-    const requester = db.users.find((u) => u.id === requestedById);
-    if (!requester) {
-      res.status(404).json({ error: 'Nutzerkonto nicht gefunden.' });
-      return;
-    }
     if (!title?.trim() || !artist?.trim()) {
       res.status(400).json({ error: 'Titel und Interpret sind Pflichtfelder.' });
       return;
@@ -850,16 +1082,15 @@ async function startServer() {
     res.status(201).json({ songRequest: newReq, bootstrap: buildBootstrapPayload(requester.id) });
   });
 
-  app.patch('/api/song-requests/:id', (req, res) => {
+  app.patch('/api/song-requests/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     const item = db.songRequests.find((r) => r.id === req.params.id);
     if (!item) {
       res.status(404).json({ error: 'Song-Anfrage nicht gefunden.' });
       return;
     }
-    const { status, adminNote, actorId } = req.body as {
+    const { status, adminNote } = req.body as {
       status?: SongRequestStatus;
       adminNote?: string;
-      actorId?: string;
     };
     if (status === 'pending' || status === 'approved' || status === 'uploaded' || status === 'rejected') {
       item.status = status;
@@ -869,19 +1100,22 @@ async function startServer() {
     }
     item.updatedAt = new Date().toISOString();
     saveDatabase(db);
-    res.json({ songRequest: item, bootstrap: buildBootstrapPayload(actorId) });
+    res.json({ songRequest: item, bootstrap: buildBootstrapPayload(req.authUser!.id) });
   });
 
-  app.delete('/api/song-requests/:id', (req, res) => {
-    const exists = db.songRequests.some((r) => r.id === req.params.id);
-    if (!exists) {
+  app.delete('/api/song-requests/:id', requireAuth, (req: AuthedRequest, res) => {
+    const item = db.songRequests.find((r) => r.id === req.params.id);
+    if (!item) {
       res.status(404).json({ error: 'Song-Anfrage nicht gefunden.' });
+      return;
+    }
+    if (req.authUser!.role !== 'admin' && item.requestedById !== req.authUser!.id) {
+      res.status(403).json({ error: 'Keine Berechtigung für diese Song-Anfrage.' });
       return;
     }
     db.songRequests = db.songRequests.filter((r) => r.id !== req.params.id);
     saveDatabase(db);
-    const actorId = typeof req.query.actorId === 'string' ? req.query.actorId : undefined;
-    res.json(buildBootstrapPayload(actorId));
+    res.json(buildBootstrapPayload(req.authUser!.id));
   });
 
   app.use(

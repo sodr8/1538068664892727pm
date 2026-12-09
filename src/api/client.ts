@@ -1,33 +1,103 @@
-import type { Album, BootstrapPayload, Collection, Song, SongRequest, SongRequestStatus, User, UserRole, UserStatus } from '../types';
+import type {
+  Album,
+  AuthSessionResponse,
+  BootstrapPayload,
+  Collection,
+  Song,
+  SongRequest,
+  SongRequestStatus,
+  User,
+  UserRole,
+  UserStatus,
+} from '../types';
 
-async function handleJsonResponse<T>(res: Response): Promise<T> {
+// Keep auth token strictly in JS memory (never in localStorage or sessionStorage)
+let memoryAuthToken: string | null = null;
+
+export function getAuthToken(): string | null {
+  return memoryAuthToken;
+}
+
+export function setAuthToken(token: string | null): void {
+  memoryAuthToken = token && token.trim() ? token.trim() : null;
+}
+
+export function clearAuthToken(): void {
+  memoryAuthToken = null;
+}
+
+function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  if (memoryAuthToken) {
+    headers.Authorization = `Bearer ${memoryAuthToken}`;
+  }
+  return headers;
+}
+
+async function handleJsonResponse<T>(res: Response, clearTokenOn401 = true): Promise<T> {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && clearTokenOn401) {
+      memoryAuthToken = null;
+    }
     const message = typeof data?.error === 'string' ? data.error : `Anfrage fehlgeschlagen (${res.status})`;
     throw new Error(message);
   }
   return data as T;
 }
 
-export async function fetchBootstrap(userId?: string): Promise<BootstrapPayload> {
-  const qs = userId ? `?userId=${encodeURIComponent(userId)}` : '';
-  const res = await fetch(`/api/bootstrap${qs}`);
+export async function fetchBootstrap(): Promise<BootstrapPayload> {
+  const res = await fetch('/api/bootstrap', {
+    headers: buildAuthHeaders(),
+  });
   return handleJsonResponse<BootstrapPayload>(res);
 }
 
-export async function switchUserAccount(userId: string): Promise<BootstrapPayload> {
-  const res = await fetch('/api/auth/switch', {
+export async function setupAdminAccount(payload: {
+  username: string;
+  email?: string;
+  password: string;
+}): Promise<AuthSessionResponse> {
+  const res = await fetch('/api/auth/setup-admin', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ userId }),
+    body: JSON.stringify(payload),
   });
-  return handleJsonResponse<BootstrapPayload>(res);
+  const data = await handleJsonResponse<AuthSessionResponse>(res, false);
+  setAuthToken(data.token);
+  return data;
+}
+
+export async function loginAccount(payload: {
+  identifier: string;
+  password: string;
+}): Promise<AuthSessionResponse> {
+  const res = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await handleJsonResponse<AuthSessionResponse>(res, false);
+  setAuthToken(data.token);
+  return data;
+}
+
+export async function logoutAccount(): Promise<BootstrapPayload> {
+  try {
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      headers: buildAuthHeaders(),
+    });
+  } finally {
+    clearAuthToken();
+  }
+  return fetchBootstrap();
 }
 
 export async function toggleFavoriteSong(userId: string, songId: string): Promise<BootstrapPayload> {
   const res = await fetch(`/api/users/${encodeURIComponent(userId)}/favorites/toggle`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ songId }),
   });
   return handleJsonResponse<BootstrapPayload>(res);
@@ -36,7 +106,7 @@ export async function toggleFavoriteSong(userId: string, songId: string): Promis
 export async function recordSongPlay(userId: string, songId: string): Promise<BootstrapPayload> {
   const res = await fetch(`/api/users/${encodeURIComponent(userId)}/play`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ songId }),
   });
   return handleJsonResponse<BootstrapPayload>(res);
@@ -48,21 +118,21 @@ export async function updateUserPreferences(
 ): Promise<BootstrapPayload> {
   const res = await fetch(`/api/users/${encodeURIComponent(userId)}/preferences`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ preferredGenres }),
   });
   return handleJsonResponse<BootstrapPayload>(res);
 }
 
 export async function createCollection(payload: {
-  ownerId: string;
+  ownerId?: string;
   name: string;
   description?: string;
   songIds?: string[];
 }): Promise<{ collection: Collection; bootstrap: BootstrapPayload }> {
   const res = await fetch('/api/collections', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   });
   return handleJsonResponse<{ collection: Collection; bootstrap: BootstrapPayload }>(res);
@@ -80,7 +150,7 @@ export async function updateCollection(
 ): Promise<{ collection: Collection; bootstrap: BootstrapPayload }> {
   const res = await fetch(`/api/collections/${encodeURIComponent(collectionId)}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   });
   return handleJsonResponse<{ collection: Collection; bootstrap: BootstrapPayload }>(res);
@@ -89,6 +159,7 @@ export async function updateCollection(
 export async function deleteCollection(collectionId: string): Promise<BootstrapPayload> {
   const res = await fetch(`/api/collections/${encodeURIComponent(collectionId)}`, {
     method: 'DELETE',
+    headers: buildAuthHeaders(),
   });
   return handleJsonResponse<BootstrapPayload>(res);
 }
@@ -96,6 +167,7 @@ export async function deleteCollection(collectionId: string): Promise<BootstrapP
 export async function uploadSong(formData: FormData): Promise<{ song: Song; bootstrap: BootstrapPayload }> {
   const res = await fetch('/api/songs/upload', {
     method: 'POST',
+    headers: buildAuthHeaders(),
     body: formData,
   });
   return handleJsonResponse<{ song: Song; bootstrap: BootstrapPayload }>(res);
@@ -107,7 +179,7 @@ export async function updateSong(
 ): Promise<{ song: Song; bootstrap: BootstrapPayload }> {
   const res = await fetch(`/api/songs/${encodeURIComponent(songId)}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   });
   return handleJsonResponse<{ song: Song; bootstrap: BootstrapPayload }>(res);
@@ -120,16 +192,16 @@ export async function updateSongLyrics(
 ): Promise<{ song: Song; bootstrap: BootstrapPayload }> {
   const res = await fetch(`/api/songs/${encodeURIComponent(songId)}/lyrics`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ lyrics, actorId }),
   });
   return handleJsonResponse<{ song: Song; bootstrap: BootstrapPayload }>(res);
 }
 
-export async function deleteSong(songId: string, actorId?: string): Promise<BootstrapPayload> {
-  const qs = actorId ? `?actorId=${encodeURIComponent(actorId)}` : '';
-  const res = await fetch(`/api/songs/${encodeURIComponent(songId)}${qs}`, {
+export async function deleteSong(songId: string, _actorId?: string): Promise<BootstrapPayload> {
+  const res = await fetch(`/api/songs/${encodeURIComponent(songId)}`, {
     method: 'DELETE',
+    headers: buildAuthHeaders(),
   });
   return handleJsonResponse<BootstrapPayload>(res);
 }
@@ -137,6 +209,7 @@ export async function deleteSong(songId: string, actorId?: string): Promise<Boot
 export async function createAlbum(formData: FormData): Promise<{ album: Album; bootstrap: BootstrapPayload }> {
   const res = await fetch('/api/albums', {
     method: 'POST',
+    headers: buildAuthHeaders(),
     body: formData,
   });
   return handleJsonResponse<{ album: Album; bootstrap: BootstrapPayload }>(res);
@@ -148,16 +221,16 @@ export async function updateAlbum(
 ): Promise<{ album: Album; bootstrap: BootstrapPayload }> {
   const res = await fetch(`/api/albums/${encodeURIComponent(albumId)}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   });
   return handleJsonResponse<{ album: Album; bootstrap: BootstrapPayload }>(res);
 }
 
-export async function deleteAlbum(albumId: string, actorId?: string): Promise<BootstrapPayload> {
-  const qs = actorId ? `?actorId=${encodeURIComponent(actorId)}` : '';
-  const res = await fetch(`/api/albums/${encodeURIComponent(albumId)}${qs}`, {
+export async function deleteAlbum(albumId: string, _actorId?: string): Promise<BootstrapPayload> {
+  const res = await fetch(`/api/albums/${encodeURIComponent(albumId)}`, {
     method: 'DELETE',
+    headers: buildAuthHeaders(),
   });
   return handleJsonResponse<BootstrapPayload>(res);
 }
@@ -165,13 +238,14 @@ export async function deleteAlbum(albumId: string, actorId?: string): Promise<Bo
 export async function createUser(payload: {
   name: string;
   email: string;
+  password: string;
   role: UserRole;
   preferredGenres: string[];
   actorId?: string;
 }): Promise<{ user: User; bootstrap: BootstrapPayload }> {
   const res = await fetch('/api/users', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   });
   return handleJsonResponse<{ user: User; bootstrap: BootstrapPayload }>(res);
@@ -182,6 +256,7 @@ export async function updateUser(
   payload: {
     name?: string;
     email?: string;
+    password?: string;
     role?: UserRole;
     status?: UserStatus;
     preferredGenres?: string[];
@@ -190,22 +265,22 @@ export async function updateUser(
 ): Promise<{ user: User; bootstrap: BootstrapPayload }> {
   const res = await fetch(`/api/users/${encodeURIComponent(userId)}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   });
   return handleJsonResponse<{ user: User; bootstrap: BootstrapPayload }>(res);
 }
 
-export async function deleteUser(userId: string, actorId?: string): Promise<BootstrapPayload> {
-  const qs = actorId ? `?actorId=${encodeURIComponent(actorId)}` : '';
-  const res = await fetch(`/api/users/${encodeURIComponent(userId)}${qs}`, {
+export async function deleteUser(userId: string, _actorId?: string): Promise<BootstrapPayload> {
+  const res = await fetch(`/api/users/${encodeURIComponent(userId)}`, {
     method: 'DELETE',
+    headers: buildAuthHeaders(),
   });
   return handleJsonResponse<BootstrapPayload>(res);
 }
 
 export async function createSongRequest(payload: {
-  requestedById: string;
+  requestedById?: string;
   title: string;
   artist: string;
   albumHint?: string;
@@ -215,7 +290,7 @@ export async function createSongRequest(payload: {
 }): Promise<{ songRequest: SongRequest; bootstrap: BootstrapPayload }> {
   const res = await fetch('/api/song-requests', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   });
   return handleJsonResponse<{ songRequest: SongRequest; bootstrap: BootstrapPayload }>(res);
@@ -227,16 +302,16 @@ export async function updateSongRequest(
 ): Promise<{ songRequest: SongRequest; bootstrap: BootstrapPayload }> {
   const res = await fetch(`/api/song-requests/${encodeURIComponent(requestId)}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   });
   return handleJsonResponse<{ songRequest: SongRequest; bootstrap: BootstrapPayload }>(res);
 }
 
-export async function deleteSongRequest(requestId: string, actorId?: string): Promise<BootstrapPayload> {
-  const qs = actorId ? `?actorId=${encodeURIComponent(actorId)}` : '';
-  const res = await fetch(`/api/song-requests/${encodeURIComponent(requestId)}${qs}`, {
+export async function deleteSongRequest(requestId: string, _actorId?: string): Promise<BootstrapPayload> {
+  const res = await fetch(`/api/song-requests/${encodeURIComponent(requestId)}`, {
     method: 'DELETE',
+    headers: buildAuthHeaders(),
   });
   return handleJsonResponse<BootstrapPayload>(res);
 }

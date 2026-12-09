@@ -153,9 +153,12 @@ jobs:
       - name: Smoke test container & release version behind simulated reverse proxy
         run: |
           set -euo pipefail
+          SMOKE_PASS="$(openssl rand -hex 16)"
           CID=$(docker run -d --rm \
             -p 127.0.0.1:13000:3000 \
             -e TRUST_PROXY=1 \
+            -e ADMIN_USER=ci-admin \
+            -e ADMIN_PASSWORD="$SMOKE_PASS" \
             pizzaschleppa-music:ci-test)
           trap 'docker stop "$CID" >/dev/null 2>&1 || true' EXIT
 
@@ -171,18 +174,46 @@ jobs:
           echo "$HEALTH" | grep -q '"ok":true'
           echo "$HEALTH" | grep -q "\"version\":\"${{ steps.version.outputs.app_version }}\""
           echo "$HEALTH" | grep -q "\"commit\":\"${{ steps.version.outputs.short_sha }}\""
+          echo "$HEALTH" | grep -q '"requiresAdminSetup":false'
 
-          # Verify SPA entry and reverse-proxy forwarded headers + FLAC byte-range support
+          # Verify SPA entry and reverse-proxy forwarded headers
           curl -fsSI \
             -H "X-Forwarded-Proto: https" \
             -H "X-Forwarded-Host: music.example.com" \
             -H "X-Forwarded-For: 203.0.113.10" \
             http://127.0.0.1:13000/ | grep -q "200"
 
-          curl -fsS \
+          # Verify public catalog loads without demo users or password hashes
+          GUEST_BOOT=$(curl -fsS \
             -H "X-Forwarded-Proto: https" \
             -H "X-Forwarded-Host: music.example.com" \
-            http://127.0.0.1:13000/api/bootstrap | grep -q "Ryan Luntzen"
+            http://127.0.0.1:13000/api/bootstrap)
+          echo "$GUEST_BOOT" | grep -q '"Betonlicht"'
+          echo "$GUEST_BOOT" | grep -q '"currentUser":null'
+          if echo "$GUEST_BOOT" | grep -qE 'Ryan Luntzen|Timo Hartmann|Jonas Lindner|passwordHash'; then
+            echo "Unexpected demo user or sensitive field exposed"
+            exit 1
+          fi
+
+          # Protected endpoints must reject unauthenticated calls
+          UNAUTH_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
+            -H "Content-Type: application/json" \
+            -d '{"name":"x","email":"x@y.de","password":"password123"}' \
+            http://127.0.0.1:13000/api/users)
+          test "$UNAUTH_STATUS" = "401"
+
+          # Verify ADMIN_USER / ADMIN_PASSWORD login returns valid Bearer session
+          LOGIN_JSON=$(curl -fsS -X POST \
+            -H "Content-Type: application/json" \
+            -d "{\"identifier\":\"ci-admin\",\"password\":\"${SMOKE_PASS}\"}" \
+            http://127.0.0.1:13000/api/auth/login)
+          TOKEN=$(node -e "const d=JSON.parse(process.argv[1]); if(!d.token) process.exit(1); console.log(d.token);" "$LOGIN_JSON")
+
+          ADMIN_BOOT=$(curl -fsS \
+            -H "Authorization: Bearer ${TOKEN}" \
+            http://127.0.0.1:13000/api/bootstrap)
+          echo "$ADMIN_BOOT" | grep -q '"name":"ci-admin"'
+          echo "$ADMIN_BOOT" | grep -q '"role":"admin"'
 
           STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
             -H "Range: bytes=0-1023" \

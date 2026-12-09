@@ -51,7 +51,6 @@ const INITIAL_NAV: NavSnapshot = {
   showFavoritesView: false,
 };
 
-const STORAGE_USER_KEY = 'pizzaschleppa_active_user';
 const STORAGE_THEME_KEY = 'pizzaschleppa_theme';
 
 export default function App() {
@@ -114,16 +113,14 @@ export default function App() {
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState(false);
 
-  // Load initial data
+  // Load initial catalog & optional session state
   useEffect(() => {
     let active = true;
-    const savedUserId = localStorage.getItem(STORAGE_USER_KEY) || undefined;
     api
-      .fetchBootstrap(savedUserId)
+      .fetchBootstrap()
       .then((payload) => {
         if (!active) return;
         setData(payload);
-        localStorage.setItem(STORAGE_USER_KEY, payload.currentUser.id);
         setLoading(false);
       })
       .catch((err) => {
@@ -187,7 +184,7 @@ export default function App() {
         .then(() => setIsPlaying(true))
         .catch(() => setIsPlaying(false));
 
-      if (data) {
+      if (data?.currentUser) {
         api
           .recordSongPlay(data.currentUser.id, song.id)
           .then((updated) => setData(updated))
@@ -280,30 +277,45 @@ export default function App() {
 
   const handleToggleFavorite = useCallback(
     async (song: Song) => {
-      if (!data) return;
+      if (!data?.currentUser) {
+        setAccountModalOpen(true);
+        return;
+      }
       const updated = await api.toggleFavoriteSong(data.currentUser.id, song.id);
       setData(updated);
     },
     [data]
   );
 
-  const handleSwitchUser = async (userId: string) => {
-    const updated = await api.switchUserAccount(userId);
-    setData(updated);
-    localStorage.setItem(STORAGE_USER_KEY, updated.currentUser.id);
-    if (updated.currentUser.role !== 'admin' && activeTab === 'admin') {
+  const handleLogin = async (identifier: string, password: string) => {
+    const session = await api.loginAccount({ identifier, password });
+    setData(session.bootstrap);
+  };
+
+  const handleSetupAdmin = async (username: string, email: string, password: string) => {
+    const session = await api.setupAdminAccount({ username, email, password });
+    setData(session.bootstrap);
+  };
+
+  const handleLogout = async () => {
+    const next = await api.logoutAccount();
+    setData(next);
+    if (activeTab === 'admin') {
       setActiveTab('discover');
     }
   };
 
   const handleSavePreferences = async (preferredGenres: string[]) => {
-    if (!data) return;
+    if (!data?.currentUser) return;
     const updated = await api.updateUserPreferences(data.currentUser.id, preferredGenres);
     setData(updated);
   };
 
   const handleCreateCollection = async (name: string, description: string) => {
-    if (!data) return;
+    if (!data?.currentUser) {
+      setAccountModalOpen(true);
+      return;
+    }
     const res = await api.createCollection({
       ownerId: data.currentUser.id,
       name,
@@ -322,7 +334,10 @@ export default function App() {
   };
 
   const handleCreateAndAdd = async (name: string, songId: string) => {
-    if (!data) return;
+    if (!data?.currentUser) {
+      setAccountModalOpen(true);
+      return;
+    }
     const res = await api.createCollection({
       ownerId: data.currentUser.id,
       name,
@@ -342,8 +357,20 @@ export default function App() {
   };
 
   const openSongRequestModal = (initialQuery = '') => {
+    if (!data?.currentUser) {
+      setAccountModalOpen(true);
+      return;
+    }
     setSongRequestInitialQuery(initialQuery);
     setSongRequestModalOpen(true);
+  };
+
+  const openCollectionPicker = (song: Song) => {
+    if (!data?.currentUser) {
+      setAccountModalOpen(true);
+      return;
+    }
+    setCollectionModalSong(song);
   };
 
   const handleSubmitSongRequest = async (payload: {
@@ -354,7 +381,10 @@ export default function App() {
     referenceUrl: string;
     note: string;
   }) => {
-    if (!data) return;
+    if (!data?.currentUser) {
+      setAccountModalOpen(true);
+      return;
+    }
     const res = await api.createSongRequest({
       requestedById: data.currentUser.id,
       ...payload,
@@ -363,7 +393,7 @@ export default function App() {
   };
 
   const handleCancelSongRequest = async (requestId: string) => {
-    if (!data) return;
+    if (!data?.currentUser) return;
     const updated = await api.deleteSongRequest(requestId, data.currentUser.id);
     setData(updated);
   };
@@ -514,9 +544,13 @@ export default function App() {
     );
   }
 
-  const isAdmin = data.currentUser.role === 'admin';
-  const adminAccount = data.users.find((u) => u.role === 'admin' && u.status === 'active');
-  const myRequests = data.songRequests.filter((r) => r.requestedById === data.currentUser.id);
+  const currentUser = data.currentUser;
+  const isAdmin = currentUser?.role === 'admin';
+  const displayName = currentUser?.name ?? 'Gast';
+  const favoriteSongIds = currentUser?.favoriteSongIds ?? [];
+  const myRequests = currentUser
+    ? data.songRequests.filter((r) => r.requestedById === currentUser.id)
+    : [];
   const pendingAdminRequests = data.songRequests.filter((r) => r.status === 'pending').length;
 
   const mobileNavItems: { id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -527,7 +561,7 @@ export default function App() {
   ];
 
   const mainMobileBottomPadding = currentSong ? 'pb-36 md:pb-6' : 'pb-20 md:pb-6';
-  const userInitial = data.currentUser.name.trim().charAt(0).toUpperCase() || 'P';
+  const userInitial = currentUser?.name.trim().charAt(0).toUpperCase() || 'G';
 
   return (
     <div className="min-h-screen md:h-screen md:flex md:flex-col md:overflow-hidden bg-[var(--md-canvas)] text-[var(--md-on-surface)]">
@@ -687,16 +721,26 @@ export default function App() {
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => setAccountModalOpen(true)}
-            aria-label={`Konto und Geschmack: ${data.currentUser.name}`}
-            className="w-11 h-11 p-1.5 rounded-full bg-[var(--md-surface-container-low)] hover:scale-105 transition-transform shrink-0 flex items-center justify-center"
-          >
-            <span className="w-full h-full rounded-full bg-[var(--md-primary)] text-white flex items-center justify-center text-xs font-bold">
-              {userInitial}
-            </span>
-          </button>
+          {currentUser ? (
+            <button
+              type="button"
+              onClick={() => setAccountModalOpen(true)}
+              aria-label={`Konto und Geschmack: ${displayName}`}
+              className="w-11 h-11 p-1.5 rounded-full bg-[var(--md-surface-container-low)] hover:scale-105 transition-transform shrink-0 flex items-center justify-center"
+            >
+              <span className="w-full h-full rounded-full bg-[var(--md-primary)] text-white flex items-center justify-center text-xs font-bold">
+                {userInitial}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setAccountModalOpen(true)}
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-full bg-[var(--md-on-surface)] text-[var(--md-canvas)] text-xs font-semibold hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
+            >
+              <span>{data.requiresAdminSetup ? 'Admin einrichten' : 'Anmelden'}</span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -715,7 +759,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setAccountModalOpen(true)}
-            aria-label={`Konto öffnen: ${data.currentUser.name}`}
+            aria-label={currentUser ? `Konto öffnen: ${displayName}` : 'Anmelden'}
             className="inline-flex items-center gap-2 min-h-[44px] px-3 rounded-full bg-[var(--md-surface-container-low)] text-xs font-medium text-[var(--md-on-surface)] whitespace-nowrap shrink-0"
           >
             {isAdmin ? (
@@ -723,7 +767,9 @@ export default function App() {
             ) : (
               <UserIcon className="w-4 h-4" />
             )}
-            <span className="max-w-[96px] truncate">{data.currentUser.name.split(' ')[0]}</span>
+            <span className="max-w-[96px] truncate">
+              {currentUser ? displayName.split(' ')[0] : 'Anmelden'}
+            </span>
           </button>
         </div>
       </header>
@@ -868,7 +914,7 @@ export default function App() {
                         </span>
                         <span className="inline-flex items-center gap-1 text-xs text-[var(--md-on-surface-variant)] truncate">
                           <Pin className="w-3 h-3 text-[var(--md-primary-text)] shrink-0 rotate-45" aria-hidden="true" />
-                          <span>Playlist · {data.currentUser.favoriteSongIds.length} Titel</span>
+                          <span>Playlist · {favoriteSongIds.length} Titel</span>
                         </span>
                       </span>
                     )}
@@ -996,7 +1042,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setAccountModalOpen(true)}
-              aria-label={`Konto und Geschmack: ${data.currentUser.name}`}
+              aria-label={currentUser ? `Konto und Geschmack: ${displayName}` : 'Anmelden'}
               className="hidden lg:flex items-center gap-3 px-4 py-3 border-t border-[var(--md-outline)] dark:border-white/[0.06] hover:bg-[var(--md-surface-container-low)] transition-colors text-left shrink-0"
             >
               <span className="w-8 h-8 rounded-full bg-[var(--md-surface-container)] flex items-center justify-center shrink-0">
@@ -1008,10 +1054,10 @@ export default function App() {
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block text-xs font-semibold text-[var(--md-on-surface)] truncate">
-                  {data.currentUser.name}
+                  {currentUser ? displayName : data.requiresAdminSetup ? 'Admin einrichten' : 'Anmelden'}
                 </span>
                 <span className="block text-[11px] text-[var(--md-on-surface-variant)] truncate">
-                  {isAdmin ? 'Administrator' : 'Hörer'}
+                  {currentUser ? (isAdmin ? 'Administrator' : 'Hörer') : 'Konto & Design'}
                 </span>
               </span>
             </button>
@@ -1024,12 +1070,12 @@ export default function App() {
         >
           {activeTab === 'discover' && (
             <DiscoverView
-              userName={data.currentUser.name}
+              userName={displayName}
               albums={data.albums}
               songs={data.songs}
               personalizedPlaylists={data.personalizedPlaylists}
               tasteProfile={data.tasteProfile}
-              favoriteSongIds={data.currentUser.favoriteSongIds}
+              favoriteSongIds={favoriteSongIds}
               currentSongId={currentSongId}
               isPlaying={isPlaying}
               selectedAlbumId={selectedAlbumId}
@@ -1040,7 +1086,7 @@ export default function App() {
               onShufflePlay={handleShufflePlay}
               onPlayPlaylist={handlePlayPlaylist}
               onToggleFavorite={handleToggleFavorite}
-              onAddToCollection={(song) => setCollectionModalSong(song)}
+              onAddToCollection={openCollectionPicker}
               onOpenTasteSettings={() => setAccountModalOpen(true)}
               onOpenSongRequest={() => openSongRequestModal()}
             />
@@ -1052,12 +1098,12 @@ export default function App() {
               onQueryChange={setSearchQuery}
               songs={data.songs}
               albums={data.albums}
-              favoriteSongIds={data.currentUser.favoriteSongIds}
+              favoriteSongIds={favoriteSongIds}
               currentSongId={currentSongId}
               isPlaying={isPlaying}
               onPlaySong={handlePlaySong}
               onToggleFavorite={handleToggleFavorite}
-              onAddToCollection={(song) => setCollectionModalSong(song)}
+              onAddToCollection={openCollectionPicker}
               onOpenAlbum={(albumId) => navigateToAlbum(albumId)}
               onOpenSongRequest={(initialQuery) => openSongRequestModal(initialQuery)}
             />
@@ -1065,12 +1111,12 @@ export default function App() {
 
           {activeTab === 'collections' && (
             <CollectionsView
-              userName={data.currentUser.name}
+              userName={displayName}
               collections={data.collections}
               songs={data.songs}
               albums={data.albums}
               songRequests={myRequests}
-              favoriteSongIds={data.currentUser.favoriteSongIds}
+              favoriteSongIds={favoriteSongIds}
               tasteProfile={data.tasteProfile}
               currentSongId={currentSongId}
               isPlaying={isPlaying}
@@ -1085,7 +1131,7 @@ export default function App() {
               onPlaySong={handlePlaySong}
               onShufflePlay={handleShufflePlay}
               onToggleFavorite={handleToggleFavorite}
-              onAddToCollection={(song) => setCollectionModalSong(song)}
+              onAddToCollection={openCollectionPicker}
               onCreateCollection={handleCreateCollection}
               onRemoveSongFromCollection={handleRemoveSongFromCollection}
               onDeleteCollection={handleDeleteCollection}
@@ -1109,21 +1155,31 @@ export default function App() {
               <div className="max-w-lg mx-auto my-12 p-8 rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-center space-y-4">
                 <ShieldCheck className="w-10 h-10 mx-auto text-[var(--md-primary-text)]" />
                 <h1 className="font-display text-xl font-bold text-[var(--md-on-surface)]">
-                  Administrator-Rechte erforderlich
+                  {currentUser
+                    ? 'Administrator-Rechte erforderlich'
+                    : data.requiresAdminSetup
+                      ? 'Admin-Konto einrichten'
+                      : 'Admin-Anmeldung erforderlich'}
                 </h1>
                 <p className="text-sm text-[var(--md-on-surface-variant)] leading-relaxed">
-                  Du bist aktuell als Hörer ({data.currentUser.name}) angemeldet. Wechsle auf ein Administrator-Konto, um Titel hochzuladen, Alben zu konfigurieren, Lyrics zu pflegen oder Nutzer zu verwalten.
+                  {currentUser
+                    ? `Du bist aktuell als Hörer (${currentUser.name}) angemeldet. Melde dich mit einem Administrator-Konto an, um Titel hochzuladen, Alben zu konfigurieren, Lyrics zu pflegen oder Nutzer zu verwalten.`
+                    : data.requiresAdminSetup
+                      ? 'Lege einmalig Benutzername und Passwort für das Administrator-Konto fest, um das Admin-Studio zu öffnen.'
+                      : 'Melde dich mit deinem Administrator-Benutzernamen und Passwort an, um auf das Admin-Studio zuzugreifen.'}
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-                  {adminAccount && (
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchUser(adminAccount.id)}
-                      className="min-h-[44px] px-6 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92"
-                    >
-                      Zu Admin ({adminAccount.name}) wechseln
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setAccountModalOpen(true)}
+                    className="min-h-[44px] px-6 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92"
+                  >
+                    {currentUser
+                      ? 'Konto wechseln'
+                      : data.requiresAdminSetup
+                        ? 'Admin-Konto einrichten'
+                        : 'Jetzt anmelden'}
+                  </button>
                   <button
                     type="button"
                     onClick={navigateHome}
@@ -1145,7 +1201,7 @@ export default function App() {
             queue={queue.length > 0 ? queue : data.songs}
             albums={data.albums}
             currentTime={currentTime}
-            isFavorite={Boolean(currentSong && data.currentUser.favoriteSongIds.includes(currentSong.id))}
+            isFavorite={Boolean(currentSong && favoriteSongIds.includes(currentSong.id))}
             onClose={() => setRightPanelOpen(false)}
             onToggleFavorite={handleToggleFavorite}
             onPlaySong={handlePlaySong}
@@ -1160,7 +1216,7 @@ export default function App() {
         song={currentSong}
         album={currentAlbum}
         isPlaying={isPlaying}
-        isFavorite={Boolean(currentSong && data.currentUser.favoriteSongIds.includes(currentSong.id))}
+        isFavorite={Boolean(currentSong && favoriteSongIds.includes(currentSong.id))}
         shuffle={shuffle}
         repeat={repeat}
         rightPanelOpen={rightPanelOpen}
@@ -1173,7 +1229,7 @@ export default function App() {
         onToggleShuffle={() => setShuffle((s) => !s)}
         onToggleRepeat={() => setRepeat((r) => !r)}
         onToggleFavorite={handleToggleFavorite}
-        onAddToCollection={(song) => setCollectionModalSong(song)}
+        onAddToCollection={openCollectionPicker}
         onSeek={handleSeek}
         onVolumeChange={handleVolumeChange}
         onOpenSheet={() => setNowPlayingOpen(true)}
@@ -1219,7 +1275,7 @@ export default function App() {
         queue={queue.length > 0 ? queue : data.songs}
         albums={data.albums}
         isPlaying={isPlaying}
-        isFavorite={Boolean(currentSong && data.currentUser.favoriteSongIds.includes(currentSong.id))}
+        isFavorite={Boolean(currentSong && favoriteSongIds.includes(currentSong.id))}
         shuffle={shuffle}
         repeat={repeat}
         currentTime={currentTime}
@@ -1234,7 +1290,7 @@ export default function App() {
         onSeek={handleSeek}
         onVolumeChange={handleVolumeChange}
         onToggleFavorite={handleToggleFavorite}
-        onAddToCollection={(song) => setCollectionModalSong(song)}
+        onAddToCollection={openCollectionPicker}
         onPlayFromQueue={(song) => handlePlaySong(song, queue.length > 0 ? queue : data.songs)}
       />
 
@@ -1257,16 +1313,18 @@ export default function App() {
         onCancelRequest={handleCancelSongRequest}
       />
 
-      {/* Account & Taste Preferences Modal */}
+      {/* Account, Login & Taste Preferences Modal */}
       <AccountModal
         open={accountModalOpen}
-        currentUser={data.currentUser}
-        users={data.users}
+        currentUser={currentUser}
+        requiresAdminSetup={data.requiresAdminSetup}
         availableGenres={availableGenres}
         darkMode={darkMode}
         onToggleDarkMode={() => setDarkMode((d) => !d)}
         onClose={() => setAccountModalOpen(false)}
-        onSwitchUser={handleSwitchUser}
+        onLogin={handleLogin}
+        onSetupAdmin={handleSetupAdmin}
+        onLogout={handleLogout}
         onSavePreferences={handleSavePreferences}
       />
     </div>
