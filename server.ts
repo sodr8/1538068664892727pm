@@ -14,10 +14,23 @@ import type {
   UserStatus,
 } from './src/types';
 import { computeTasteProfile, generatePersonalizedPlaylists } from './src/utils/recommendations';
-import { detectAudioFormat, parseAudioFileBytes } from './src/utils/audioMetadata';
+import {
+  deriveFallbackTagsFromFilename,
+  detectAudioFormat,
+  parseAudioFileBytes,
+  type ParsedAudioTags,
+} from './src/utils/audioMetadata';
+import { normalizeLyricsText } from './src/utils/lyrics';
 import { sortSongRequests } from './src/utils/songRequests';
 import { ensureSynthesizedTrack } from './src/server/audioSynth';
-import { createInitialDatabaseState, SEED_AUDIO_SPECS, type DatabaseState } from './src/server/seedData';
+import {
+  createInitialDatabaseState,
+  LEGACY_DEMO_ALBUM_IDS,
+  LEGACY_DEMO_COLLECTION_IDS,
+  LEGACY_DEMO_SONG_IDS,
+  SEED_AUDIO_SPECS,
+  type DatabaseState,
+} from './src/server/seedData';
 import {
   hashPassword,
   resolveAdminEnvConfig,
@@ -63,11 +76,13 @@ function enrichSongFormatMetadata(song: Song): void {
     const filePath = path.join(UPLOADS_DIR, path.basename(song.audioUrl));
     if (fs.existsSync(filePath)) {
       try {
+        const stat = fs.statSync(filePath);
+        const readBytes = Math.min(stat.size, 4 * 1024 * 1024);
         const fd = fs.openSync(filePath, 'r');
-        const head = Buffer.alloc(65536);
+        const head = Buffer.alloc(readBytes);
         const bytesRead = fs.readSync(fd, head, 0, head.length, 0);
         fs.closeSync(fd);
-        const parsed = parseAudioFileBytes(head.subarray(0, bytesRead), song.audioUrl);
+        const parsed = parseAudioFileBytes(head.subarray(0, bytesRead), song.audioUrl, undefined, stat.size);
         song.audioFormat = parsed.format;
         if (parsed.sampleRateHz && !song.sampleRateHz) song.sampleRateHz = parsed.sampleRateHz;
         if (parsed.bitDepth && !song.bitDepth) song.bitDepth = parsed.bitDepth;
@@ -89,10 +104,43 @@ function reconcileAdminFromEnv(state: DatabaseState): boolean {
   state.users = state.users.filter((u) => !legacyDemoIds.has(u.id) && (Boolean(u.passwordHash) || u.role === 'admin'));
   if (state.users.length !== beforeUsers) changed = true;
 
+  // Purge legacy demo albums, demo songs, and demo collections if migrated from an older db.json
+  const beforeAlbums = state.albums.length;
+  state.albums = state.albums.filter((a) => !LEGACY_DEMO_ALBUM_IDS.has(a.id));
+  if (state.albums.length !== beforeAlbums) changed = true;
+
+  const beforeSongs = state.songs.length;
+  const removedSeedSongIds = new Set<string>();
+  state.songs = state.songs.filter((s) => {
+    const isLegacySeed = LEGACY_DEMO_SONG_IDS.has(s.id) || s.audioUrl.startsWith('/media/seed-');
+    if (isLegacySeed) {
+      removedSeedSongIds.add(s.id);
+      return false;
+    }
+    return true;
+  });
+  if (state.songs.length !== beforeSongs) changed = true;
+
   const validUserIds = new Set(state.users.map((u) => u.id));
+  const validSongIds = new Set(state.songs.map((s) => s.id));
   const beforeCols = state.collections.length;
-  state.collections = state.collections.filter((c) => validUserIds.has(c.ownerId));
+  state.collections = state.collections.filter(
+    (c) => validUserIds.has(c.ownerId) && !LEGACY_DEMO_COLLECTION_IDS.has(c.id)
+  );
   if (state.collections.length !== beforeCols) changed = true;
+
+  if (removedSeedSongIds.size > 0) {
+    for (const album of state.albums) {
+      album.trackOrder = album.trackOrder.filter((id) => validSongIds.has(id));
+    }
+    for (const col of state.collections) {
+      col.songIds = col.songIds.filter((id) => validSongIds.has(id));
+    }
+    for (const u of state.users) {
+      u.favoriteSongIds = u.favoriteSongIds.filter((id) => validSongIds.has(id));
+      u.playHistory = u.playHistory.filter((p) => validSongIds.has(p.songId));
+    }
+  }
 
   const beforeReqs = state.songRequests.length;
   state.songRequests = state.songRequests.filter((r) => validUserIds.has(r.requestedById));
@@ -265,6 +313,7 @@ const storage = multer.diskStorage({
 
 const ALLOWED_AUDIO_EXTS = new Set(['.flac', '.mp3', '.wav', '.ogg', '.opus', '.m4a', '.aac']);
 const ALLOWED_COVER_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+const ALLOWED_LYRICS_EXTS = new Set(['.lrc', '.txt']);
 
 const upload = multer({
   storage,
@@ -280,6 +329,18 @@ const upload = multer({
         cb(null, true);
       } else {
         cb(new Error('Nicht unterstütztes Audioformat. Erlaubt sind FLAC, MP3, WAV, OGG und AAC.'));
+      }
+      return;
+    }
+    if (file.fieldname === 'lrcFile') {
+      const mimeOk =
+        file.mimetype.startsWith('text/') ||
+        file.mimetype === 'application/octet-stream' ||
+        file.mimetype === 'application/x-subrip';
+      if (ALLOWED_LYRICS_EXTS.has(ext) || mimeOk) {
+        cb(null, true);
+      } else {
+        cb(new Error('Für Songtexte sind nur .lrc oder .txt Dateien erlaubt.'));
       }
       return;
     }
@@ -655,17 +716,20 @@ async function startServer() {
     requireAdmin,
     upload.fields([
       { name: 'audioFile', maxCount: 1 },
+      { name: 'lrcFile', maxCount: 1 },
       { name: 'coverFile', maxCount: 1 },
     ]),
     (req: AuthedRequest, res) => {
       const files = req.files as Record<string, Express.Multer.File[]> | undefined;
       const audioFile = files?.audioFile?.[0];
+      const lrcFile = files?.lrcFile?.[0];
       const coverFile = files?.coverFile?.[0];
 
       const {
         title,
         artist,
         albumId,
+        albumTitle,
         trackNumber,
         genre,
         moods,
@@ -674,56 +738,123 @@ async function startServer() {
         durationSec,
         lyrics,
         explicit,
-        uploadedBy,
         synthStyle,
         requestId,
-      } = req.body as Record<string, string>;
+      } = req.body as Record<string, string | undefined>;
 
-      if (!title?.trim() || !artist?.trim() || !genre?.trim()) {
-        res.status(400).json({ error: 'Titel, Interpret und Genre sind Pflichtfelder.' });
+      let lrcFileText = '';
+      if (lrcFile) {
+        const lrcPath = path.join(UPLOADS_DIR, lrcFile.filename);
+        try {
+          lrcFileText = normalizeLyricsText(fs.readFileSync(lrcPath, 'utf-8')).trim();
+        } finally {
+          fs.rmSync(lrcPath, { force: true });
+        }
+      }
+
+      if (!audioFile && (!title?.trim() || !artist?.trim())) {
+        res.status(400).json({
+          error: 'Bitte eine Audiodatei auswählen oder Titel und Interpret manuell angeben.',
+        });
         return;
       }
 
-      const targetAlbum = db.albums.find((a) => a.id === albumId) ?? db.albums[0];
-      if (!targetAlbum) {
-        res.status(400).json({ error: 'Bitte zuerst mindestens ein Album anlegen.' });
-        return;
-      }
-
-      const parsedBpm = Math.max(50, Math.min(220, Number.parseInt(bpm || '110', 10) || 110));
-      let parsedDuration = Math.max(1, Number.parseInt(durationSec || '24', 10) || 24);
       const songId = `s-${Date.now()}`;
-
       let audioUrl = '';
       let audioFormat = 'WAV';
       let sampleRateHz: number | undefined;
       let bitDepth: number | undefined;
+      let extractedTags: ParsedAudioTags = {};
+      let parsedDuration = Math.max(0, Number.parseInt(durationSec || '0', 10) || 0);
 
       if (audioFile) {
         audioUrl = `/media/${audioFile.filename}`;
         audioFormat = detectAudioFormat(audioFile.originalname, audioFile.mimetype);
         try {
           const uploadedPath = path.join(UPLOADS_DIR, audioFile.filename);
+          const stat = fs.statSync(uploadedPath);
+          const readLen = Math.min(stat.size, 4 * 1024 * 1024);
           const fd = fs.openSync(uploadedPath, 'r');
-          const head = Buffer.alloc(512 * 1024);
+          const head = Buffer.alloc(readLen);
           const bytesRead = fs.readSync(fd, head, 0, head.length, 0);
           fs.closeSync(fd);
           const parsedMeta = parseAudioFileBytes(
             head.subarray(0, bytesRead),
             audioFile.originalname,
-            audioFile.mimetype
+            audioFile.mimetype,
+            stat.size
           );
           audioFormat = parsedMeta.format;
           sampleRateHz = parsedMeta.sampleRateHz;
           bitDepth = parsedMeta.bitDepth;
+          extractedTags = parsedMeta.tags;
           if (parsedMeta.durationSec && parsedMeta.durationSec > 0) {
             parsedDuration = parsedMeta.durationSec;
           }
         } catch {
           // Fallback to provided durationSec & filename-based format
         }
-      } else {
-        // Generate a real playable studio track when admin uploads metadata without external audio
+      }
+
+      const filenameFallback = audioFile
+        ? deriveFallbackTagsFromFilename(audioFile.originalname)
+        : { title: 'Unbenannter Titel', artist: 'Unbekannter Interpret' };
+
+      const finalTitle = title?.trim() || extractedTags.title || filenameFallback.title;
+      const finalArtist = artist?.trim() || extractedTags.artist || filenameFallback.artist;
+      const finalGenre = genre?.trim() || extractedTags.genre || 'Offen';
+
+      const manualBpmRaw = bpm?.trim();
+      const manualBpm = manualBpmRaw ? Number.parseInt(manualBpmRaw, 10) : NaN;
+      const finalBpm =
+        Number.isFinite(manualBpm) && manualBpm > 0
+          ? Math.max(30, Math.min(260, manualBpm))
+          : extractedTags.bpm ?? 0;
+
+      const finalMusicalKey = musicalKey?.trim() || extractedTags.musicalKey || '';
+      const finalLyrics =
+        lrcFileText ||
+        (lyrics ? normalizeLyricsText(lyrics).trim() : '') ||
+        (extractedTags.lyrics ? normalizeLyricsText(extractedTags.lyrics).trim() : '');
+
+      const parsedMoods = (moods || '')
+        .split(',')
+        .map((m) => m.trim())
+        .filter(Boolean)
+        .slice(0, 5);
+
+      const coverUrl = coverFile ? `/media/${coverFile.filename}` : undefined;
+
+      // Resolve target album (explicit albumId, matched/auto-created album from tag or manual albumTitle, or standalone Single)
+      let targetAlbum: Album | null = null;
+      if (albumId && albumId !== '__none__') {
+        targetAlbum = db.albums.find((a) => a.id === albumId) ?? null;
+      }
+      if (!targetAlbum && albumId !== '__none__') {
+        const candidateAlbumName = (albumTitle?.trim() || extractedTags.album || '').trim();
+        if (candidateAlbumName) {
+          const normalizedAlb = candidateAlbumName.toLowerCase();
+          targetAlbum =
+            db.albums.find((a) => a.title.trim().toLowerCase() === normalizedAlb) ?? null;
+          if (!targetAlbum) {
+            targetAlbum = {
+              id: `alb-${Date.now()}`,
+              title: candidateAlbumName,
+              artist: finalArtist,
+              releaseYear: extractedTags.year ?? new Date().getFullYear(),
+              genre: finalGenre,
+              coverUrl: coverUrl || '',
+              accentHue: '#2563EB',
+              description: '',
+              trackOrder: [],
+            };
+            db.albums.unshift(targetAlbum);
+          }
+        }
+      }
+
+      if (!audioFile) {
+        // Generate a real playable studio track when admin submits manual track metadata without audio file
         const validStyle =
           synthStyle === 'ambient' ||
           synthStyle === 'electronic' ||
@@ -733,7 +864,7 @@ async function startServer() {
             : 'indie';
         audioUrl = ensureSynthesizedTrack(UPLOADS_DIR, {
           filename: `upload-${songId}.wav`,
-          bpm: parsedBpm,
+          bpm: finalBpm > 0 ? finalBpm : 108,
           baseFreq: 146.83,
           chordIntervals: [1, 1.25, 1.5, 1.875],
           style: validStyle,
@@ -742,31 +873,32 @@ async function startServer() {
         audioFormat = 'WAV';
         sampleRateHz = 22050;
         bitDepth = 16;
+        if (parsedDuration <= 0) parsedDuration = 24;
       }
 
-      const parsedMoods = (moods || 'Atmosphärisch')
-        .split(',')
-        .map((m) => m.trim())
-        .filter(Boolean)
-        .slice(0, 5);
+      const manualTrackNum = trackNumber?.trim() ? Number.parseInt(trackNumber, 10) : NaN;
+      const finalTrackNumber =
+        Number.isFinite(manualTrackNum) && manualTrackNum > 0
+          ? manualTrackNum
+          : extractedTags.trackNumber ?? (targetAlbum ? targetAlbum.trackOrder.length + 1 : 1);
 
       const newSong: Song = {
         id: songId,
-        title: title.trim(),
-        artist: artist.trim(),
-        albumId: targetAlbum.id,
-        trackNumber: Number.parseInt(trackNumber || '', 10) || targetAlbum.trackOrder.length + 1,
-        genre: genre.trim(),
-        moods: parsedMoods.length > 0 ? parsedMoods : ['Atmosphärisch'],
-        bpm: parsedBpm,
-        musicalKey: (musicalKey || 'C Moll').trim(),
+        title: finalTitle,
+        artist: finalArtist,
+        albumId: targetAlbum ? targetAlbum.id : '',
+        trackNumber: finalTrackNumber,
+        genre: finalGenre,
+        moods: parsedMoods,
+        bpm: finalBpm,
+        musicalKey: finalMusicalKey,
         durationSec: parsedDuration,
         audioUrl,
         audioFormat,
         sampleRateHz,
         bitDepth,
-        coverUrl: coverFile ? `/media/${coverFile.filename}` : undefined,
-        lyrics: (lyrics || '').trim(),
+        coverUrl,
+        lyrics: finalLyrics,
         explicit: explicit === 'true',
         playCount: 0,
         uploadedBy: req.authUser!.id,
@@ -774,7 +906,7 @@ async function startServer() {
       };
 
       db.songs.unshift(newSong);
-      if (!targetAlbum.trackOrder.includes(newSong.id)) {
+      if (targetAlbum && !targetAlbum.trackOrder.includes(newSong.id)) {
         targetAlbum.trackOrder.push(newSong.id);
       }
       if (requestId) {
@@ -800,24 +932,32 @@ async function startServer() {
 
     if (typeof title === 'string' && title.trim()) song.title = title.trim();
     if (typeof artist === 'string' && artist.trim()) song.artist = artist.trim();
-    if (typeof genre === 'string' && genre.trim()) song.genre = genre.trim();
-    if (typeof musicalKey === 'string' && musicalKey.trim()) song.musicalKey = musicalKey.trim();
-    if (typeof lyrics === 'string') song.lyrics = lyrics;
+    if (typeof genre === 'string') song.genre = genre.trim() || 'Offen';
+    if (typeof musicalKey === 'string') song.musicalKey = musicalKey.trim();
+    if (typeof lyrics === 'string') song.lyrics = normalizeLyricsText(lyrics);
     if (typeof explicit === 'boolean') song.explicit = explicit;
-    if (typeof bpm === 'number' && Number.isFinite(bpm)) song.bpm = Math.max(40, Math.min(240, Math.round(bpm)));
-    if (typeof trackNumber === 'number' && Number.isFinite(trackNumber)) song.trackNumber = Math.max(1, Math.round(trackNumber));
+    if (typeof bpm === 'number' && Number.isFinite(bpm)) {
+      song.bpm = bpm <= 0 ? 0 : Math.max(30, Math.min(260, Math.round(bpm)));
+    }
+    if (typeof trackNumber === 'number' && Number.isFinite(trackNumber)) {
+      song.trackNumber = Math.max(1, Math.round(trackNumber));
+    }
     if (Array.isArray(moods)) song.moods = moods.map((m) => m.trim()).filter(Boolean).slice(0, 5);
 
     if (typeof albumId === 'string' && albumId !== song.albumId) {
       const oldAlbum = db.albums.find((a) => a.id === song.albumId);
-      const newAlbum = db.albums.find((a) => a.id === albumId);
-      if (newAlbum) {
-        if (oldAlbum) {
-          oldAlbum.trackOrder = oldAlbum.trackOrder.filter((id) => id !== song.id);
-        }
-        song.albumId = newAlbum.id;
-        if (!newAlbum.trackOrder.includes(song.id)) {
-          newAlbum.trackOrder.push(song.id);
+      if (oldAlbum) {
+        oldAlbum.trackOrder = oldAlbum.trackOrder.filter((id) => id !== song.id);
+      }
+      if (albumId === '') {
+        song.albumId = '';
+      } else {
+        const newAlbum = db.albums.find((a) => a.id === albumId);
+        if (newAlbum) {
+          song.albumId = newAlbum.id;
+          if (!newAlbum.trackOrder.includes(song.id)) {
+            newAlbum.trackOrder.push(song.id);
+          }
         }
       }
     }
@@ -826,17 +966,36 @@ async function startServer() {
     res.json({ song, bootstrap: buildBootstrapPayload(req.authUser!.id) });
   });
 
-  app.put('/api/songs/:id/lyrics', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
-    const song = db.songs.find((s) => s.id === req.params.id);
-    if (!song) {
-      res.status(404).json({ error: 'Titel nicht gefunden.' });
-      return;
+  app.put(
+    '/api/songs/:id/lyrics',
+    requireAuth,
+    requireAdmin,
+    upload.single('lrcFile'),
+    (req: AuthedRequest, res) => {
+      const song = db.songs.find((s) => s.id === req.params.id);
+      if (!song) {
+        if (req.file) {
+          fs.rmSync(path.join(UPLOADS_DIR, req.file.filename), { force: true });
+        }
+        res.status(404).json({ error: 'Titel nicht gefunden.' });
+        return;
+      }
+
+      if (req.file) {
+        const lrcPath = path.join(UPLOADS_DIR, req.file.filename);
+        try {
+          song.lyrics = normalizeLyricsText(fs.readFileSync(lrcPath, 'utf-8')).trim();
+        } finally {
+          fs.rmSync(lrcPath, { force: true });
+        }
+      } else {
+        const { lyrics } = (req.body ?? {}) as { lyrics?: string };
+        song.lyrics = typeof lyrics === 'string' ? normalizeLyricsText(lyrics) : '';
+      }
+      saveDatabase(db);
+      res.json({ song, bootstrap: buildBootstrapPayload(req.authUser!.id) });
     }
-    const { lyrics } = req.body as { lyrics?: string };
-    song.lyrics = typeof lyrics === 'string' ? lyrics : '';
-    saveDatabase(db);
-    res.json({ song, bootstrap: buildBootstrapPayload(req.authUser!.id) });
-  });
+  );
 
   app.delete('/api/songs/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     const song = db.songs.find((s) => s.id === req.params.id);
@@ -908,22 +1067,14 @@ async function startServer() {
   });
 
   app.delete('/api/albums/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
-    if (db.albums.length <= 1) {
-      res.status(400).json({ error: 'Mindestens ein Album muss im Katalog verbleiben.' });
-      return;
-    }
     const album = db.albums.find((a) => a.id === req.params.id);
     if (!album) {
       res.status(404).json({ error: 'Album nicht gefunden.' });
       return;
     }
-    const fallbackAlbum = db.albums.find((a) => a.id !== req.params.id)!;
     for (const song of db.songs) {
       if (song.albumId === album.id) {
-        song.albumId = fallbackAlbum.id;
-        if (!fallbackAlbum.trackOrder.includes(song.id)) {
-          fallbackAlbum.trackOrder.push(song.id);
-        }
+        song.albumId = '';
       }
     }
     db.albums = db.albums.filter((a) => a.id !== req.params.id);

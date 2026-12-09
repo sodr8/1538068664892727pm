@@ -183,15 +183,16 @@ jobs:
             -H "X-Forwarded-For: 203.0.113.10" \
             http://127.0.0.1:13000/ | grep -q "200"
 
-          # Verify public catalog loads without demo users or password hashes
+          # Verify clean catalog starts empty without demo albums, demo songs, demo users, or password hashes
           GUEST_BOOT=$(curl -fsS \
             -H "X-Forwarded-Proto: https" \
             -H "X-Forwarded-Host: music.example.com" \
             http://127.0.0.1:13000/api/bootstrap)
-          echo "$GUEST_BOOT" | grep -q '"Betonlicht"'
+          echo "$GUEST_BOOT" | grep -q '"albums":\[\]'
+          echo "$GUEST_BOOT" | grep -q '"songs":\[\]'
           echo "$GUEST_BOOT" | grep -q '"currentUser":null'
-          if echo "$GUEST_BOOT" | grep -qE 'Ryan Luntzen|Timo Hartmann|Jonas Lindner|passwordHash'; then
-            echo "Unexpected demo user or sensitive field exposed"
+          if echo "$GUEST_BOOT" | grep -qE 'Betonlicht|Ryan Luntzen|Timo Hartmann|Jonas Lindner|passwordHash'; then
+            echo "Unexpected demo data or sensitive field exposed"
             exit 1
           fi
 
@@ -215,10 +216,36 @@ jobs:
           echo "$ADMIN_BOOT" | grep -q '"name":"ci-admin"'
           echo "$ADMIN_BOOT" | grep -q '"role":"admin"'
 
+          # Generate tagged FLAC + .lrc and upload without manual title/artist/genre/bpm fields
+          TMP_WORK="$(mktemp -d)"
+          node --input-type=module - "$TMP_WORK/ci-smoke.flac" << 'EOF'
+          import fs from 'node:fs';
+          import { encodeFlacFromInt16Mono } from './src/server/audioSynth.ts';
+          const pcm = new Int16Array(44100);
+          for (let i = 0; i < pcm.length; i++) pcm[i] = Math.round(Math.sin((2 * Math.PI * 220 * i) / 44100) * 8000);
+          const flac = encodeFlacFromInt16Mono(pcm, 44100, {
+            title: 'CI Rauchtest',
+            artist: 'Studio CI',
+            album: 'CI Album',
+            genre: 'Electronic',
+            bpm: 120,
+          });
+          fs.writeFileSync(process.argv[2], flac);
+          EOF
+          printf '[00:00.50]Erste CI Zeile\n' > "$TMP_WORK/ci-smoke.lrc"
+
+          UPLOAD_JSON=$(curl -fsS -X POST \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -F "audioFile=@${TMP_WORK}/ci-smoke.flac;type=audio/flac" \
+            -F "lrcFile=@${TMP_WORK}/ci-smoke.lrc;type=text/plain" \
+            http://127.0.0.1:13000/api/songs/upload)
+          rm -rf "$TMP_WORK"
+
+          AUDIO_URL=$(node -e "const d=JSON.parse(process.argv[1]); if(d.song.title!=='CI Rauchtest'||d.song.genre!=='Electronic'||d.song.bpm!==120||!d.song.lyrics.includes('Erste CI Zeile')) process.exit(1); console.log(d.song.audioUrl);" "$UPLOAD_JSON")
           STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
             -H "Range: bytes=0-1023" \
-            http://127.0.0.1:13000/media/seed-betonlicht.flac)
-          echo "FLAC range status: $STATUS"
+            "http://127.0.0.1:13000${AUDIO_URL}")
+          echo "Uploaded FLAC range status: $STATUS"
           test "$STATUS" = "206"
 
       - name: Log in to GitHub Container Registry (GHCR)

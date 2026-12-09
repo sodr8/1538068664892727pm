@@ -466,7 +466,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
         <div className="p-4 rounded-lg bg-[var(--md-surface-container-low)]">
           <p className="text-xs text-[var(--md-on-surface-variant)]">Durchschnittstempo</p>
           <p className="font-display font-mono-tabular text-2xl font-bold text-[var(--md-on-surface)] mt-1">
-            {tasteProfile.averageBpm} BPM
+            {tasteProfile.averageBpm > 0 ? `${tasteProfile.averageBpm} BPM` : '—'}
           </p>
         </div>
         <div className="p-4 rounded-lg bg-[var(--md-surface-container-low)]">

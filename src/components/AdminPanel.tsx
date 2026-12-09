@@ -4,11 +4,14 @@ import {
   ArrowUp,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Clock3,
   Disc3,
   ExternalLink,
   FileAudio,
+  FileText,
   Inbox,
   MessageSquareQuote,
   Music2,
@@ -17,6 +20,7 @@ import {
   Plus,
   Save,
   Shield,
+  SlidersHorizontal,
   Trash2,
   Upload,
   UserPlus,
@@ -34,12 +38,14 @@ import type {
   UserRole,
 } from '../types';
 import {
+  deriveFallbackTagsFromFilename,
   detectAudioFormat,
   formatAudioSpec,
   parseAudioFileBytes,
+  type ParsedAudioTags,
 } from '../utils/audioMetadata';
 import { formatDuration, formatLrcTimestamp } from '../utils/format';
-import { parseLyrics } from '../utils/lyrics';
+import { normalizeLyricsText, parseLyrics } from '../utils/lyrics';
 import { computeTasteProfile } from '../utils/recommendations';
 import {
   countPendingSongRequests,
@@ -85,16 +91,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // --- TAB 1: SONGS & UPLOAD ---
   const [songSearch, setSongSearch] = useState('');
   const [showUploadModal, setShowUploadModal] = useState(false);
+  const [showOptionalUploadMeta, setShowOptionalUploadMeta] = useState(false);
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadArtist, setUploadArtist] = useState('');
-  const [uploadAlbumId, setUploadAlbumId] = useState(data.albums[0]?.id ?? '');
-  const [uploadGenre, setUploadGenre] = useState('Ambient');
-  const [uploadMoods, setUploadMoods] = useState('Ruhig, Fokus');
-  const [uploadBpm, setUploadBpm] = useState('104');
-  const [uploadKey, setUploadKey] = useState('C Moll');
+  const [uploadAlbumId, setUploadAlbumId] = useState('');
+  const [uploadAlbumTitle, setUploadAlbumTitle] = useState('');
+  const [uploadGenre, setUploadGenre] = useState('');
+  const [uploadMoods, setUploadMoods] = useState('');
+  const [uploadBpm, setUploadBpm] = useState('');
+  const [uploadKey, setUploadKey] = useState('');
   const [uploadSynthStyle, setUploadSynthStyle] = useState<'ambient' | 'electronic' | 'acoustic' | 'indie'>('indie');
   const [uploadLyrics, setUploadLyrics] = useState('');
   const [uploadAudioFile, setUploadAudioFile] = useState<File | null>(null);
+  const [uploadLrcFile, setUploadLrcFile] = useState<File | null>(null);
+  const [uploadLrcStatus, setUploadLrcStatus] = useState<string | null>(null);
+  const [uploadExtractedTags, setUploadExtractedTags] = useState<ParsedAudioTags | null>(null);
   const [uploadDurationSec, setUploadDurationSec] = useState<number | null>(null);
   const [uploadDetectedSpec, setUploadDetectedSpec] = useState<string | null>(null);
   const [uploadRequestId, setUploadRequestId] = useState<string | null>(null);
@@ -105,7 +116,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [editArtist, setEditArtist] = useState('');
   const [editAlbumId, setEditAlbumId] = useState('');
   const [editGenre, setEditGenre] = useState('');
-  const [editBpm, setEditBpm] = useState('100');
+  const [editBpm, setEditBpm] = useState('');
   const [editKey, setEditKey] = useState('');
   const [editMoods, setEditMoods] = useState('');
 
@@ -121,29 +132,45 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     );
   }, [data.songs, songSearch]);
 
+  const resetUploadForm = () => {
+    setUploadTitle('');
+    setUploadArtist('');
+    setUploadAlbumId('');
+    setUploadAlbumTitle('');
+    setUploadGenre('');
+    setUploadMoods('');
+    setUploadBpm('');
+    setUploadKey('');
+    setUploadLyrics('');
+    setUploadAudioFile(null);
+    setUploadLrcFile(null);
+    setUploadLrcStatus(null);
+    setUploadExtractedTags(null);
+    setUploadDurationSec(null);
+    setUploadDetectedSpec(null);
+    setUploadRequestId(null);
+    setShowOptionalUploadMeta(false);
+  };
+
   const handleAudioFileSelect = async (file: File | null) => {
     setUploadAudioFile(file);
     setUploadDurationSec(null);
     setUploadDetectedSpec(null);
+    setUploadExtractedTags(null);
     if (!file) return;
 
     try {
-      const slice = file.slice(0, 524288);
+      const sliceSize = Math.min(file.size, 4 * 1024 * 1024);
+      const slice = file.slice(0, sliceSize);
       const buffer = await slice.arrayBuffer();
-      const parsed = parseAudioFileBytes(new Uint8Array(buffer), file.name, file.type);
+      const parsed = parseAudioFileBytes(new Uint8Array(buffer), file.name, file.type, file.size);
+      const fallback = deriveFallbackTagsFromFilename(file.name);
 
-      if (parsed.tags.title && !uploadTitle.trim()) {
-        setUploadTitle(parsed.tags.title);
-      }
-      if (parsed.tags.artist && !uploadArtist.trim()) {
-        setUploadArtist(parsed.tags.artist);
-      }
-      if (parsed.tags.genre && (!uploadGenre.trim() || uploadGenre === 'Ambient')) {
-        setUploadGenre(parsed.tags.genre);
-      }
-      if (parsed.tags.bpm && uploadBpm === '104') {
-        setUploadBpm(String(parsed.tags.bpm));
-      }
+      setUploadExtractedTags({
+        ...parsed.tags,
+        title: parsed.tags.title || fallback.title,
+        artist: parsed.tags.artist || fallback.artist,
+      });
 
       let resolvedDuration = parsed.durationSec ?? null;
       if (!resolvedDuration && typeof document !== 'undefined') {
@@ -191,24 +218,49 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleUploadLrcSelect = async (file: File | null) => {
+    setUploadLrcFile(file);
+    setUploadLrcStatus(null);
+    if (!file) return;
+
+    try {
+      const rawText = await file.text();
+      const normalized = normalizeLyricsText(rawText).trim();
+      setUploadLyrics(normalized);
+      const parsed = parseLyrics(normalized);
+      setUploadLrcStatus(
+        parsed.lines.length > 0
+          ? `${parsed.isSynced ? 'Zeitsynchron' : 'Text'} · ${parsed.lines.length} Zeilen geladen`
+          : 'Datei ist leer'
+      );
+    } catch {
+      setUploadLrcStatus('Datei konnte nicht gelesen werden');
+    }
+  };
+
   const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!uploadTitle.trim() || !uploadArtist.trim() || !uploadGenre.trim()) {
-      setBannerMessage({ type: 'err', text: 'Bitte Titel, Interpret und Genre vollständig angeben.' });
+    if (!uploadAudioFile && (!uploadTitle.trim() || !uploadArtist.trim())) {
+      setBannerMessage({
+        type: 'err',
+        text: 'Bitte eine Audiodatei auswählen oder im optionalen Menü Titel und Interpret manuell eingeben.',
+      });
+      setShowOptionalUploadMeta(true);
       return;
     }
     setUploading(true);
     setBannerMessage(null);
     try {
       const fd = new FormData();
-      fd.append('title', uploadTitle.trim());
-      fd.append('artist', uploadArtist.trim());
-      fd.append('albumId', uploadAlbumId || data.albums[0]?.id || '');
-      fd.append('genre', uploadGenre.trim());
-      fd.append('moods', uploadMoods);
-      fd.append('bpm', uploadBpm);
-      fd.append('musicalKey', uploadKey);
-      fd.append('lyrics', uploadLyrics);
+      if (uploadTitle.trim()) fd.append('title', uploadTitle.trim());
+      if (uploadArtist.trim()) fd.append('artist', uploadArtist.trim());
+      if (uploadAlbumId) fd.append('albumId', uploadAlbumId);
+      if (uploadAlbumTitle.trim()) fd.append('albumTitle', uploadAlbumTitle.trim());
+      if (uploadGenre.trim()) fd.append('genre', uploadGenre.trim());
+      if (uploadMoods.trim()) fd.append('moods', uploadMoods.trim());
+      if (uploadBpm.trim()) fd.append('bpm', uploadBpm.trim());
+      if (uploadKey.trim()) fd.append('musicalKey', uploadKey.trim());
+      if (uploadLyrics.trim()) fd.append('lyrics', uploadLyrics.trim());
       fd.append('synthStyle', uploadSynthStyle);
       fd.append('uploadedBy', currentActorId);
       if (uploadDurationSec && uploadDurationSec > 0) {
@@ -220,16 +272,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (uploadAudioFile) {
         fd.append('audioFile', uploadAudioFile);
       }
+      if (uploadLrcFile) {
+        fd.append('lrcFile', uploadLrcFile);
+      }
 
       const res = await api.uploadSong(fd);
       onDataUpdated(res.bootstrap);
-      setUploadTitle('');
-      setUploadArtist('');
-      setUploadLyrics('');
-      setUploadAudioFile(null);
-      setUploadDurationSec(null);
-      setUploadDetectedSpec(null);
-      setUploadRequestId(null);
+      resetUploadForm();
       setShowUploadModal(false);
       setBannerMessage({
         type: 'ok',
@@ -251,7 +300,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setEditArtist(song.artist);
     setEditAlbumId(song.albumId);
     setEditGenre(song.genre);
-    setEditBpm(String(song.bpm));
+    setEditBpm(song.bpm > 0 ? String(song.bpm) : '');
     setEditKey(song.musicalKey);
     setEditMoods(song.moods.join(', '));
   };
@@ -260,13 +309,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     e.preventDefault();
     if (!editingSong) return;
     try {
+      const parsedBpm = editBpm.trim() ? Number.parseInt(editBpm, 10) : 0;
       const res = await api.updateSong(editingSong.id, {
         title: editTitle,
         artist: editArtist,
         albumId: editAlbumId,
-        genre: editGenre,
-        bpm: Number.parseInt(editBpm, 10) || 100,
-        musicalKey: editKey,
+        genre: editGenre.trim() || 'Offen',
+        bpm: Number.isFinite(parsedBpm) ? parsedBpm : 0,
+        musicalKey: editKey.trim(),
         moods: editMoods
           .split(',')
           .map((m) => m.trim())
@@ -395,6 +445,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setBannerMessage({
         type: 'err',
         text: err instanceof Error ? err.message : 'Lyrics konnten nicht gespeichert werden.',
+      });
+    }
+  };
+
+  const handleUploadLrcForActiveSong = async (file: File | null) => {
+    if (!file || !activeLyricsSong) return;
+    try {
+      const text = normalizeLyricsText(await file.text()).trim();
+      setLyricsDraft(text);
+      const res = await api.uploadSongLyricsFile(activeLyricsSong.id, file);
+      onDataUpdated(res.bootstrap);
+      setBannerMessage({
+        type: 'ok',
+        text: `LRC-Datei „${file.name}“ für „${activeLyricsSong.title}“ hochgeladen.`,
+      });
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'LRC-Datei konnte nicht hochgeladen werden.',
       });
     }
   };
@@ -541,10 +610,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const openUploadFromRequest = (reqItem: SongRequest) => {
+    resetUploadForm();
     setUploadTitle(reqItem.title);
     setUploadArtist(reqItem.artist);
-    setUploadGenre(reqItem.genre || 'Ambient');
+    setUploadGenre(reqItem.genre && reqItem.genre !== 'Offen' ? reqItem.genre : '');
     setUploadRequestId(reqItem.id);
+    setShowOptionalUploadMeta(true);
     setShowUploadModal(true);
   };
 
@@ -574,7 +645,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <button
               type="button"
               onClick={() => {
-                setUploadRequestId(null);
+                resetUploadForm();
                 setShowUploadModal(true);
               }}
               className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92 whitespace-nowrap shrink-0"
@@ -715,65 +786,77 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--md-outline)]">
-                    {filteredSongs.map((song) => {
-                      const alb = albumById.get(song.albumId);
-                      const activePlay = currentSongId === song.id && isPlaying;
-                      const songFmt = song.audioFormat || detectAudioFormat(song.audioUrl);
-                      const specDetail = formatAudioSpec(song, true);
-                      const specTechOnly = specDetail.includes('·')
-                        ? specDetail.split('·').slice(1).join('·').trim()
-                        : '';
-                      return (
-                        <tr
-                          key={song.id}
-                          className="hover:bg-[var(--md-surface-container-high)]/60 transition-colors"
+                    {filteredSongs.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={8}
+                          className="py-12 px-6 text-center text-sm text-[var(--md-on-surface-variant)]"
                         >
-                          <td className="py-2.5 pl-4 pr-2">
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <ArtworkCover
-                                src={song.coverUrl || alb?.coverUrl}
-                                alt={song.title}
-                                accentHue={alb?.accentHue}
-                                size="xs"
-                              />
-                              <div className="min-w-0">
-                                <p className="font-medium text-[var(--md-on-surface)] truncate max-w-[145px] sm:max-w-[200px]">
-                                  {song.title}
-                                </p>
-                                <p className="text-xs text-[var(--md-on-surface-variant)] truncate max-w-[145px] sm:max-w-[200px]">
-                                  {song.artist}
-                                </p>
+                          {data.songs.length === 0
+                            ? 'Noch keine Titel vorhanden. Klicke oben rechts auf „Titel hochladen“, um Audio-Dateien inklusive automatischer Tag-Erkennung zu importieren.'
+                            : 'Keine Titel im aktuellen Suchfilter gefunden.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredSongs.map((song) => {
+                        const alb = albumById.get(song.albumId);
+                        const activePlay = currentSongId === song.id && isPlaying;
+                        const songFmt = song.audioFormat || detectAudioFormat(song.audioUrl);
+                        const specDetail = formatAudioSpec(song, true);
+                        const specTechOnly = specDetail.includes('·')
+                          ? specDetail.split('·').slice(1).join('·').trim()
+                          : '';
+                        return (
+                          <tr
+                            key={song.id}
+                            className="hover:bg-[var(--md-surface-container-high)]/60 transition-colors"
+                          >
+                            <td className="py-2.5 pl-4 pr-2">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <ArtworkCover
+                                  src={song.coverUrl || alb?.coverUrl}
+                                  alt={song.title}
+                                  accentHue={alb?.accentHue}
+                                  size="xs"
+                                />
+                                <div className="min-w-0">
+                                  <p className="font-medium text-[var(--md-on-surface)] truncate max-w-[145px] sm:max-w-[200px]">
+                                    {song.title}
+                                  </p>
+                                  <p className="text-xs text-[var(--md-on-surface-variant)] truncate max-w-[145px] sm:max-w-[200px]">
+                                    {song.artist}
+                                  </p>
+                                </div>
                               </div>
-                            </div>
-                          </td>
-                          <td className="hidden md:table-cell py-2.5 px-2.5 text-xs text-[var(--md-on-surface-variant)] whitespace-nowrap">
-                            {alb?.title ?? '—'}
-                          </td>
-                          <td className="hidden lg:table-cell py-2.5 px-2.5 text-xs text-[var(--md-on-surface)] whitespace-nowrap">
-                            {song.genre}
-                          </td>
-                          <td className="hidden sm:table-cell py-2.5 px-2.5 font-mono-tabular whitespace-nowrap">
-                            <div
-                              className={`text-xs ${
-                                songFmt === 'FLAC'
-                                  ? 'text-[var(--md-primary-text)] font-medium'
-                                  : 'text-[var(--md-on-surface-variant)]'
-                              }`}
-                            >
-                              {songFmt}
-                            </div>
-                            {specTechOnly && (
-                              <div className="text-[11px] text-[var(--md-on-surface-variant)]">
-                                {specTechOnly}
+                            </td>
+                            <td className="hidden md:table-cell py-2.5 px-2.5 text-xs text-[var(--md-on-surface-variant)] whitespace-nowrap">
+                              {alb?.title ?? (song.albumId === '' ? 'Single' : '—')}
+                            </td>
+                            <td className="hidden lg:table-cell py-2.5 px-2.5 text-xs text-[var(--md-on-surface)] whitespace-nowrap">
+                              {song.genre}
+                            </td>
+                            <td className="hidden sm:table-cell py-2.5 px-2.5 font-mono-tabular whitespace-nowrap">
+                              <div
+                                className={`text-xs ${
+                                  songFmt === 'FLAC'
+                                    ? 'text-[var(--md-primary-text)] font-medium'
+                                    : 'text-[var(--md-on-surface-variant)]'
+                                }`}
+                              >
+                                {songFmt}
                               </div>
-                            )}
-                          </td>
-                          <td className="hidden xl:table-cell py-2.5 px-2 text-right font-mono-tabular text-xs text-[var(--md-on-surface-variant)]">
-                            {song.bpm}
-                          </td>
-                          <td className="hidden sm:table-cell py-2.5 px-2 text-right font-mono-tabular text-xs text-[var(--md-on-surface-variant)]">
-                            {formatDuration(song.durationSec)}
-                          </td>
+                              {specTechOnly && (
+                                <div className="text-[11px] text-[var(--md-on-surface-variant)]">
+                                  {specTechOnly}
+                                </div>
+                              )}
+                            </td>
+                            <td className="hidden xl:table-cell py-2.5 px-2 text-right font-mono-tabular text-xs text-[var(--md-on-surface-variant)]">
+                              {song.bpm > 0 ? song.bpm : '—'}
+                            </td>
+                            <td className="hidden sm:table-cell py-2.5 px-2 text-right font-mono-tabular text-xs text-[var(--md-on-surface-variant)]">
+                              {formatDuration(song.durationSec)}
+                            </td>
                           <td className="hidden lg:table-cell py-2.5 px-2 text-right font-mono-tabular text-xs text-[var(--md-on-surface)]">
                             {song.playCount}
                           </td>
@@ -826,7 +909,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           </td>
                         </tr>
                       );
-                    })}
+                    })
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1163,58 +1247,62 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </form>
               )}
 
-              <div className="grid grid-cols-1 xl:grid-cols-[320px_1fr] gap-6 items-start">
-                {/* Album Selector List */}
-                <div className="rounded-2xl border border-[var(--md-outline)] divide-y divide-[var(--md-outline)] overflow-hidden">
-                  {data.albums.map((alb) => {
-                    const count = data.songs.filter((s) => s.albumId === alb.id).length;
-                    const active = activeAlbum?.id === alb.id;
-                    return (
-                      <button
-                        key={alb.id}
-                        type="button"
-                        onClick={() => setSelectedAlbumId(alb.id)}
-                        className={`w-full flex items-center gap-3 p-3 text-left transition-colors ${
-                          active
-                            ? 'bg-[var(--md-primary-container)]/70'
-                            : 'bg-[var(--md-surface)] hover:bg-[var(--md-surface-container-low)]'
-                        }`}
-                      >
-                        <ArtworkCover src={alb.coverUrl} alt={alb.title} accentHue={alb.accentHue} size="sm" />
-                        <div className="min-w-0 flex-1">
-                          <p className="font-medium text-sm text-[var(--md-on-surface)] truncate">
-                            {alb.title}
-                          </p>
-                          <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
-                            {alb.artist} · {count} Titel
-                          </p>
-                        </div>
-                      </button>
-                    );
-                  })}
+              {data.albums.length === 0 ? (
+                <div className="py-12 px-6 text-center rounded-2xl border border-[var(--md-outline)] bg-[var(--md-surface-container-low)] text-sm text-[var(--md-on-surface-variant)]">
+                  Noch keine Alben vorhanden. Alben entstehen automatisch beim Upload anhand von Audio-Tags oder lassen sich hier manuell anlegen.
                 </div>
+              ) : (
+                <div className="grid grid-cols-1 xl:grid-cols-[320px_1fr] gap-6 items-start">
+                  {/* Album Selector List */}
+                  <div className="rounded-2xl border border-[var(--md-outline)] divide-y divide-[var(--md-outline)] overflow-hidden">
+                    {data.albums.map((alb) => {
+                      const count = data.songs.filter((s) => s.albumId === alb.id).length;
+                      const active = activeAlbum?.id === alb.id;
+                      return (
+                        <button
+                          key={alb.id}
+                          type="button"
+                          onClick={() => setSelectedAlbumId(alb.id)}
+                          className={`w-full flex items-center gap-3 p-3 text-left transition-colors ${
+                            active
+                              ? 'bg-[var(--md-primary-container)]/70'
+                              : 'bg-[var(--md-surface)] hover:bg-[var(--md-surface-container-low)]'
+                          }`}
+                        >
+                          <ArtworkCover src={alb.coverUrl} alt={alb.title} accentHue={alb.accentHue} size="sm" />
+                          <div className="min-w-0 flex-1">
+                            <p className="font-medium text-sm text-[var(--md-on-surface)] truncate">
+                              {alb.title}
+                            </p>
+                            <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
+                              {alb.artist} · {count} Titel
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
 
-                {/* Selected Album Detail & Track Order Configuration */}
-                {activeAlbum && (
-                  <div className="rounded-2xl border border-[var(--md-outline)] p-6 space-y-5 bg-[var(--md-surface)]">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                      <div className="flex items-center gap-4 min-w-0">
-                        <ArtworkCover
-                          src={activeAlbum.coverUrl}
-                          alt={activeAlbum.title}
-                          accentHue={activeAlbum.accentHue}
-                          size="md"
-                        />
-                        <div className="min-w-0">
-                          <h2 className="font-display text-xl font-bold text-[var(--md-on-surface)] truncate">
-                            {activeAlbum.title}
-                          </h2>
-                          <p className="text-sm text-[var(--md-on-surface-variant)]">
-                            {activeAlbum.artist} · {activeAlbum.genre} · {activeAlbum.releaseYear}
-                          </p>
+                  {/* Selected Album Detail & Track Order Configuration */}
+                  {activeAlbum && (
+                    <div className="rounded-2xl border border-[var(--md-outline)] p-6 space-y-5 bg-[var(--md-surface)]">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div className="flex items-center gap-4 min-w-0">
+                          <ArtworkCover
+                            src={activeAlbum.coverUrl}
+                            alt={activeAlbum.title}
+                            accentHue={activeAlbum.accentHue}
+                            size="md"
+                          />
+                          <div className="min-w-0">
+                            <h2 className="font-display text-xl font-bold text-[var(--md-on-surface)] truncate">
+                              {activeAlbum.title}
+                            </h2>
+                            <p className="text-sm text-[var(--md-on-surface-variant)]">
+                              {activeAlbum.artist} · {activeAlbum.genre} · {activeAlbum.releaseYear}
+                            </p>
+                          </div>
                         </div>
-                      </div>
-                      {data.albums.length > 1 && (
                         <button
                           type="button"
                           onClick={async () => {
@@ -1223,7 +1311,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             setSelectedAlbumId(next.albums[0]?.id ?? '');
                             setBannerMessage({
                               type: 'ok',
-                              text: `Album „${activeAlbum.title}“ entfernt (Titel wurden verschoben).`,
+                              text: `Album „${activeAlbum.title}“ entfernt.`,
                             });
                           }}
                           className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-full text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 self-start sm:self-auto"
@@ -1231,8 +1319,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>Album löschen</span>
                         </button>
-                      )}
-                    </div>
+                      </div>
 
                     <div className="space-y-2">
                       <h3 className="text-xs font-semibold text-[var(--md-on-surface-variant)]">
@@ -1286,13 +1373,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       )}
                     </div>
                   </div>
-                )}
-              </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
           {/* TAB 3: LYRICS EDITOR */}
           {activeTab === 'lyrics' && (
+            data.songs.length === 0 ? (
+              <div className="py-12 px-6 text-center rounded-2xl border border-[var(--md-outline)] bg-[var(--md-surface-container-low)] text-sm text-[var(--md-on-surface-variant)]">
+                Lade zuerst einen Titel hoch, um Songtexte per .lrc-Datei zu importieren oder manuell zu bearbeiten.
+              </div>
+            ) : (
             <div className="grid grid-cols-1 xl:grid-cols-[280px_1fr] gap-6 items-start">
               <div className="rounded-2xl border border-[var(--md-outline)] divide-y divide-[var(--md-outline)] max-h-[560px] overflow-y-auto">
                 {data.songs.map((song) => {
@@ -1327,10 +1420,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         {activeLyricsSong.title}
                       </h2>
                       <p className="text-xs text-[var(--md-on-surface-variant)]">
-                        {activeLyricsSong.artist} · Format: LRC [mm:ss.xx] oder reiner Text
+                        {activeLyricsSong.artist} · .lrc-Upload oder optionale manuelle Bearbeitung
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label
+                        htmlFor="lyrics-editor-lrc-upload"
+                        className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-full bg-[var(--md-primary-container)] text-xs font-medium text-[var(--md-primary-text)] cursor-pointer hover:opacity-90"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>.lrc hochladen</span>
+                      </label>
+                      <input
+                        id="lyrics-editor-lrc-upload"
+                        type="file"
+                        accept=".lrc,.txt,text/plain"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0] ?? null;
+                          e.target.value = '';
+                          void handleUploadLrcForActiveSong(file);
+                        }}
+                        className="sr-only"
+                      />
                       <button
                         type="button"
                         onClick={() => onPlaySong(activeLyricsSong)}
@@ -1357,7 +1468,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                     <div className="space-y-1.5">
                       <label htmlFor="lyrics-editor-textarea" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                        Songtext bearbeiten
+                        Songtext manuell bearbeiten (optional)
                       </label>
                       <textarea
                         id="lyrics-editor-textarea"
@@ -1365,7 +1476,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         rows={13}
                         value={lyricsDraft}
                         onChange={(e) => setLyricsDraft(e.target.value)}
-                        placeholder="[00:01.50]Erste Zeile des Songtexts..."
+                        placeholder="[00:01.50]Erste Zeile des Songtexts oder .lrc-Datei oben hochladen..."
                         className="w-full p-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] font-mono-tabular text-xs leading-relaxed text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
                       />
                     </div>
@@ -1397,6 +1508,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               )}
             </div>
+            )
           )}
 
           {/* TAB 4: USERS MANAGEMENT */}
@@ -1651,6 +1763,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <h2 id="upload-song-title" className="font-display text-lg font-semibold text-[var(--md-on-surface)]">
                   Neuen Titel hochladen
                 </h2>
+                <p className="text-xs text-[var(--md-on-surface-variant)] mt-0.5">
+                  Titel, Interpret, Album, Genre, BPM und Songtext werden automatisch aus Datei-Tags oder .lrc übernommen.
+                </p>
                 {uploadRequestId && (
                   <p className="text-xs text-[var(--md-primary-text)] mt-0.5">
                     Erfüllt eine Nutzer-Anfrage und markiert sie nach dem Upload als hochgeladen.
@@ -1661,7 +1776,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 type="button"
                 onClick={() => {
                   setShowUploadModal(false);
-                  setUploadRequestId(null);
+                  resetUploadForm();
                 }}
                 aria-label="Upload-Fenster schließen"
                 className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full hover:bg-[var(--md-surface-container)]"
@@ -1670,167 +1785,272 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </button>
             </div>
 
+            {/* Primary File Drop / Selection: Audio + Optional .lrc */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1">
-                <label htmlFor="up-title" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                  Titelname *
-                </label>
-                <input
-                  id="up-title"
-                  type="text"
-                  required
-                  value={uploadTitle}
-                  onChange={(e) => setUploadTitle(e.target.value)}
-                  placeholder="z. B. Abendfrequenz"
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="up-artist" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                  Interpret *
-                </label>
-                <input
-                  id="up-artist"
-                  type="text"
-                  required
-                  value={uploadArtist}
-                  onChange={(e) => setUploadArtist(e.target.value)}
-                  placeholder="Künstlername"
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="up-album" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                  Album
-                </label>
-                <select
-                  id="up-album"
-                  value={uploadAlbumId}
-                  onChange={(e) => setUploadAlbumId(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
-                >
-                  {data.albums.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.title} ({a.artist})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="up-genre" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                  Genre *
-                </label>
-                <input
-                  id="up-genre"
-                  type="text"
-                  required
-                  value={uploadGenre}
-                  onChange={(e) => setUploadGenre(e.target.value)}
-                  placeholder="Ambient, Indie, Electronic..."
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="up-moods" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                  Stimmungen (kommagetrennt)
-                </label>
-                <input
-                  id="up-moods"
-                  type="text"
-                  value={uploadMoods}
-                  onChange={(e) => setUploadMoods(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label htmlFor="up-bpm" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                    BPM
-                  </label>
-                  <input
-                    id="up-bpm"
-                    type="number"
-                    value={uploadBpm}
-                    onChange={(e) => setUploadBpm(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm font-mono-tabular"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="up-key" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                    Tonart
-                  </label>
-                  <input
-                    id="up-key"
-                    type="text"
-                    value={uploadKey}
-                    onChange={(e) => setUploadKey(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <label htmlFor="up-audio-file" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                  Audiodatei (FLAC, MP3, WAV, OGG — max. 150 MB, optional)
+                  Audiodatei (FLAC, MP3, WAV, OGG, M4A — max. 150 MB)
                 </label>
                 <label
                   htmlFor="up-audio-file"
-                  className="flex items-center gap-2.5 min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-dashed border-[var(--md-outline)] text-xs cursor-pointer hover:bg-[var(--md-surface-container)]"
+                  className="flex items-center gap-2.5 min-h-[52px] px-4 rounded-xl bg-[var(--md-surface-container-low)] border border-dashed border-[var(--md-outline)] text-xs cursor-pointer hover:bg-[var(--md-surface-container)]"
                 >
                   <FileAudio className="w-4 h-4 shrink-0 text-[var(--md-primary-text)]" />
                   <span className="truncate">
-                    {uploadAudioFile ? uploadAudioFile.name : 'FLAC oder Audiodatei auswählen...'}
+                    {uploadAudioFile ? uploadAudioFile.name : 'Audiodatei auswählen...'}
                   </span>
                 </label>
                 <input
                   id="up-audio-file"
                   type="file"
-                  accept="audio/*,.flac,audio/flac,audio/x-flac"
+                  accept="audio/*,.flac,.mp3,.wav,.ogg,.opus,.m4a,.aac,audio/flac,audio/x-flac"
                   onChange={(e) => {
                     void handleAudioFileSelect(e.target.files?.[0] ?? null);
                   }}
                   className="sr-only"
                 />
                 {uploadDetectedSpec && (
-                  <p className="text-[11px] font-mono-tabular text-[var(--md-primary-text)] pt-0.5">
-                    Erkannt: {uploadDetectedSpec}
+                  <p className="text-[11px] font-mono-tabular text-[var(--md-primary-text)]">
+                    Format: {uploadDetectedSpec}
                   </p>
                 )}
               </div>
-              <div className="space-y-1">
-                <label htmlFor="up-synth-style" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                  Klangprofil (falls ohne Audiodatei)
+
+              <div className="space-y-1.5">
+                <label htmlFor="up-lrc-file" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                  Songtext-Datei (.lrc / .txt, optional)
                 </label>
-                <select
-                  id="up-synth-style"
-                  value={uploadSynthStyle}
-                  onChange={(e) =>
-                    setUploadSynthStyle(e.target.value as 'ambient' | 'electronic' | 'acoustic' | 'indie')
-                  }
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                <label
+                  htmlFor="up-lrc-file"
+                  className="flex items-center gap-2.5 min-h-[52px] px-4 rounded-xl bg-[var(--md-surface-container-low)] border border-dashed border-[var(--md-outline)] text-xs cursor-pointer hover:bg-[var(--md-surface-container)]"
                 >
-                  <option value="indie">Indie Warm Keys</option>
-                  <option value="ambient">Ambient Pad</option>
-                  <option value="electronic">Electronic Pulse</option>
-                  <option value="acoustic">Acoustic Pluck</option>
-                </select>
+                  <FileText className="w-4 h-4 shrink-0 text-[var(--md-primary-text)]" />
+                  <span className="truncate">
+                    {uploadLrcFile ? uploadLrcFile.name : '.lrc-Datei hochladen (optional)...'}
+                  </span>
+                </label>
+                <input
+                  id="up-lrc-file"
+                  type="file"
+                  accept=".lrc,.txt,text/plain"
+                  onChange={(e) => {
+                    void handleUploadLrcSelect(e.target.files?.[0] ?? null);
+                  }}
+                  className="sr-only"
+                />
+                {uploadLrcStatus && (
+                  <p className="text-[11px] font-mono-tabular text-[var(--md-primary-text)]">
+                    Lyrics: {uploadLrcStatus}
+                  </p>
+                )}
               </div>
             </div>
 
-            <div className="space-y-1">
-              <label htmlFor="up-lyrics" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                Lyrics / Songtext (optional, LRC-Format unterstützt)
-              </label>
-              <textarea
-                id="up-lyrics"
-                rows={4}
-                value={uploadLyrics}
-                onChange={(e) => setUploadLyrics(e.target.value)}
-                placeholder="[00:02.00]Erste Strophe..."
-                className="w-full p-3 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] font-mono-tabular text-xs"
-              />
+            {/* Live Tag Preview Box */}
+            {uploadExtractedTags && (
+              <div className="p-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] space-y-1.5 text-xs">
+                <p className="font-medium text-[var(--md-on-surface)]">
+                  Aus Datei-Tags erkannt (werden automatisch verwendet):
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[var(--md-on-surface-variant)]">
+                  <span className="truncate">Titel: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.title}</strong></span>
+                  <span className="truncate">Interpret: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.artist}</strong></span>
+                  {uploadExtractedTags.album && (
+                    <span className="truncate">Album: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.album}</strong></span>
+                  )}
+                  {uploadExtractedTags.genre && (
+                    <span className="truncate">Genre: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.genre}</strong></span>
+                  )}
+                  {uploadExtractedTags.bpm && (
+                    <span className="font-mono-tabular">BPM: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.bpm}</strong></span>
+                  )}
+                  {uploadExtractedTags.musicalKey && (
+                    <span>Tonart: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.musicalKey}</strong></span>
+                  )}
+                  {uploadExtractedTags.lyrics && !uploadLrcFile && (
+                    <span>Songtext: <strong className="text-[var(--md-on-surface)]">Eingebettet erkannt</strong></span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Collapsible Optional Manual Metadata Menu */}
+            <div className="rounded-2xl border border-[var(--md-outline)] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowOptionalUploadMeta((v) => !v)}
+                aria-expanded={showOptionalUploadMeta}
+                className="w-full flex items-center justify-between gap-3 px-4 py-3 bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container)] text-left transition-colors"
+              >
+                <span className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--md-on-surface)]">
+                  <SlidersHorizontal className="w-4 h-4 text-[var(--md-primary-text)]" />
+                  <span>Optionale Metadaten &amp; manuelle Bearbeitung</span>
+                </span>
+                {showOptionalUploadMeta ? (
+                  <ChevronUp className="w-4 h-4 text-[var(--md-on-surface-variant)]" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-[var(--md-on-surface-variant)]" />
+                )}
+              </button>
+
+              {showOptionalUploadMeta && (
+                <div className="p-4 space-y-4 border-t border-[var(--md-outline)] bg-[var(--md-surface)]">
+                  <p className="text-xs text-[var(--md-on-surface-variant)]">
+                    Alle Felder sind optional und überschreiben bei Bedarf die aus der Audiodatei gelesenen Tags.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-1">
+                      <label htmlFor="up-title" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Titelname (optional)
+                      </label>
+                      <input
+                        id="up-title"
+                        type="text"
+                        value={uploadTitle}
+                        onChange={(e) => setUploadTitle(e.target.value)}
+                        placeholder={uploadExtractedTags?.title || 'Wird aus Tag / Dateiname gelesen'}
+                        className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="up-artist" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Interpret (optional)
+                      </label>
+                      <input
+                        id="up-artist"
+                        type="text"
+                        value={uploadArtist}
+                        onChange={(e) => setUploadArtist(e.target.value)}
+                        placeholder={uploadExtractedTags?.artist || 'Wird aus Tag gelesen'}
+                        className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="up-album" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Vorhandenes Album (optional)
+                      </label>
+                      <select
+                        id="up-album"
+                        value={uploadAlbumId}
+                        onChange={(e) => setUploadAlbumId(e.target.value)}
+                        className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                      >
+                        <option value="">Automatisch aus Tag / Single</option>
+                        <option value="__none__">Als Single ohne Album speichern</option>
+                        {data.albums.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.title} ({a.artist})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="up-album-title" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Oder neuer Albumname (optional)
+                      </label>
+                      <input
+                        id="up-album-title"
+                        type="text"
+                        value={uploadAlbumTitle}
+                        onChange={(e) => setUploadAlbumTitle(e.target.value)}
+                        placeholder={uploadExtractedTags?.album || 'z. B. EP-Titel'}
+                        className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="up-genre" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Genre (optional)
+                      </label>
+                      <input
+                        id="up-genre"
+                        type="text"
+                        value={uploadGenre}
+                        onChange={(e) => setUploadGenre(e.target.value)}
+                        placeholder={uploadExtractedTags?.genre || 'Wird aus Tag gelesen'}
+                        className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="up-moods" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Stimmungen (optional, kommagetrennt)
+                      </label>
+                      <input
+                        id="up-moods"
+                        type="text"
+                        value={uploadMoods}
+                        onChange={(e) => setUploadMoods(e.target.value)}
+                        placeholder="z. B. Ruhig, Fokus"
+                        className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label htmlFor="up-bpm" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                          BPM (optional)
+                        </label>
+                        <input
+                          id="up-bpm"
+                          type="number"
+                          value={uploadBpm}
+                          onChange={(e) => setUploadBpm(e.target.value)}
+                          placeholder={uploadExtractedTags?.bpm ? String(uploadExtractedTags.bpm) : '—'}
+                          className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm font-mono-tabular"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label htmlFor="up-key" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                          Tonart (optional)
+                        </label>
+                        <input
+                          id="up-key"
+                          type="text"
+                          value={uploadKey}
+                          onChange={(e) => setUploadKey(e.target.value)}
+                          placeholder={uploadExtractedTags?.musicalKey || '—'}
+                          className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                        />
+                      </div>
+                    </div>
+                    {!uploadAudioFile && (
+                      <div className="space-y-1">
+                        <label htmlFor="up-synth-style" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                          Klangprofil (falls ohne Audiodatei)
+                        </label>
+                        <select
+                          id="up-synth-style"
+                          value={uploadSynthStyle}
+                          onChange={(e) =>
+                            setUploadSynthStyle(e.target.value as 'ambient' | 'electronic' | 'acoustic' | 'indie')
+                          }
+                          className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                        >
+                          <option value="indie">Indie Warm Keys</option>
+                          <option value="ambient">Ambient Pad</option>
+                          <option value="electronic">Electronic Pulse</option>
+                          <option value="acoustic">Acoustic Pluck</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="up-lyrics" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                      Songtext manuell bearbeiten (optional, LRC-Format unterstützt)
+                    </label>
+                    <textarea
+                      id="up-lyrics"
+                      rows={4}
+                      value={uploadLyrics}
+                      onChange={(e) => {
+                        setUploadLyrics(e.target.value);
+                        if (uploadLrcFile) setUploadLrcFile(null);
+                      }}
+                      placeholder="[00:02.00]Erste Strophe..."
+                      className="w-full p-3 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] font-mono-tabular text-xs"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-3 pt-2">
@@ -1838,7 +2058,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 type="button"
                 onClick={() => {
                   setShowUploadModal(false);
-                  setUploadRequestId(null);
+                  resetUploadForm();
                 }}
                 className="min-h-[44px] px-4 rounded-full text-sm text-[var(--md-on-surface-variant)]"
               >
@@ -1917,6 +2137,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   onChange={(e) => setEditAlbumId(e.target.value)}
                   className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
                 >
+                  <option value="">Single (kein Album)</option>
                   {data.albums.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.title}

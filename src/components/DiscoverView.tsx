@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Clock,
   Disc3,
+  Music2,
   Play,
   PlusCircle,
   Shuffle,
@@ -404,8 +405,31 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
         </div>
       </div>
 
+      {/* Empty Catalog Welcome */}
+      {songs.length === 0 && albums.length === 0 && (
+        <section className="rounded-xl border border-[var(--md-outline)] bg-[var(--md-surface-container-low)] p-8 sm:p-10 text-center space-y-4">
+          <Music2 className="w-10 h-10 mx-auto text-[var(--md-primary-text)] opacity-85" />
+          <div className="space-y-1.5 max-w-md mx-auto">
+            <h1 className="font-display text-2xl font-bold text-[var(--md-on-surface)]">
+              Hallo {userName.split(' ')[0]}
+            </h1>
+            <p className="text-sm text-[var(--md-on-surface-variant)] leading-relaxed">
+              Der Katalog ist noch leer. Lade im Admin-Studio Audio-Dateien hoch — Metadaten und .lrc-Lyrics werden automatisch übernommen — oder sende eine Song-Anfrage.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenSongRequest}
+            className="inline-flex items-center gap-2 min-h-[44px] px-5 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92"
+          >
+            <PlusCircle className="w-4 h-4" />
+            <span>Song anfragen</span>
+          </button>
+        </section>
+      )}
+
       {/* Spotify Web Quick-Pick 2x3 Shortcut Tiles */}
-      {(homeFilter === 'all' || homeFilter === 'playlists') && (
+      {(homeFilter === 'all' || homeFilter === 'playlists') && quickShortcuts.length > 0 && (
         <section className="space-y-4">
           {featuredMix && (
             <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -413,7 +437,8 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                 Hallo {userName.split(' ')[0]}
               </h1>
               <span className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)]">
-                Klangprofil: {topGenreSummary} · Ø {tasteProfile.averageBpm} BPM
+                Klangprofil: {topGenreSummary}
+                {tasteProfile.averageBpm > 0 ? ` · Ø ${tasteProfile.averageBpm} BPM` : ''}
               </span>
             </div>
           )}
@@ -435,11 +460,13 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                   }
                   className="flex items-center gap-3 min-w-0 flex-1 pr-3 group-hover:pr-12 text-left h-[52px] sm:h-[60px] transition-[padding] focus-visible:outline-2 focus-visible:outline-[var(--md-primary)]"
                 >
-                  <img
+                  <ArtworkCover
                     src={item.coverUrl}
                     alt={item.title}
-                    referrerPolicy="no-referrer"
-                    className="w-[52px] sm:w-[60px] h-full object-cover shrink-0 shadow-[4px_0_12px_rgba(0,0,0,0.3)]"
+                    title={item.title}
+                    accentHue={item.hue}
+                    size="sm"
+                    className="w-[52px] sm:w-[60px] h-full rounded-none shadow-[4px_0_12px_rgba(0,0,0,0.3)]"
                   />
                   <span className="min-w-0">
                     <span className="block font-display text-[13px] sm:text-sm font-semibold text-[var(--md-on-surface)] truncate">
@@ -479,7 +506,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
       )}
 
       {/* Spotify Card Shelf: Personalized Playlists */}
-      {(homeFilter === 'all' || homeFilter === 'playlists') && (
+      {(homeFilter === 'all' || homeFilter === 'playlists') && personalizedPlaylists.length > 0 && (
         <section className="space-y-3">
           <div className="flex items-baseline justify-between gap-4">
             <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[var(--md-on-surface)]">
@@ -542,7 +569,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
       )}
 
       {/* Spotify Card Shelf: Albums */}
-      {(homeFilter === 'all' || homeFilter === 'albums') && (
+      {(homeFilter === 'all' || homeFilter === 'albums') && albums.length > 0 && (
         <section className="space-y-3">
           <div className="flex items-baseline justify-between gap-4">
             <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[var(--md-on-surface)]">
@@ -612,67 +639,69 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
       )}
 
       {/* Spotify Catalog Track Table */}
-      <section className="space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[var(--md-on-surface)]">
-            {homeFilter === 'flac' ? 'Studio-Master in FLAC' : 'Alle Titel'}
-          </h2>
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1">
-            {genres.map((genre) => {
-              const active = genreFilter === genre;
-              return (
-                <button
-                  key={genre}
-                  type="button"
-                  onClick={() => setGenreFilter(genre)}
-                  className={`min-h-[36px] px-3.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'bg-[var(--md-on-surface)] text-[var(--md-canvas)]'
-                      : 'bg-[var(--md-surface-container)] text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] hover:text-[var(--md-on-surface)]'
-                  }`}
-                >
-                  {genre}
-                </button>
-              );
-            })}
+      {songs.length > 0 && (
+        <section className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[var(--md-on-surface)]">
+              {homeFilter === 'flac' ? 'Studio-Master in FLAC' : 'Alle Titel'}
+            </h2>
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1">
+              {genres.map((genre) => {
+                const active = genreFilter === genre;
+                return (
+                  <button
+                    key={genre}
+                    type="button"
+                    onClick={() => setGenreFilter(genre)}
+                    className={`min-h-[36px] px-3.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-[var(--md-on-surface)] text-[var(--md-canvas)]'
+                        : 'bg-[var(--md-surface-container)] text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] hover:text-[var(--md-on-surface)]'
+                    }`}
+                  >
+                    {genre}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
 
-        {filteredSongs.length === 0 ? (
-          <div className="py-10 px-6 text-center rounded-lg bg-[var(--md-surface-container-low)] text-sm text-[var(--md-on-surface-variant)]">
-            <Disc3 className="w-8 h-8 mx-auto mb-2 opacity-50" />
-            Keine Titel im gewählten Filter gefunden.
-          </div>
-        ) : (
-          <div>
-            <div className="hidden md:grid grid-cols-[minmax(0,2.4fr)_minmax(0,0.9fr)_auto] items-center gap-3 px-4 pb-2 mb-1 border-b border-[var(--md-outline)] dark:border-white/[0.08] text-xs font-medium text-[var(--md-on-surface-variant)]">
-              <span># &nbsp;&nbsp; Titel</span>
-              <span>Album</span>
-              <span className="pr-2 inline-flex items-center justify-end gap-1">
-                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Dauer</span>
-              </span>
+          {filteredSongs.length === 0 ? (
+            <div className="py-10 px-6 text-center rounded-lg bg-[var(--md-surface-container-low)] text-sm text-[var(--md-on-surface-variant)]">
+              <Disc3 className="w-8 h-8 mx-auto mb-2 opacity-50" />
+              Keine Titel im gewählten Filter gefunden.
             </div>
-            <div className="space-y-0.5">
-              {filteredSongs.map((song, idx) => (
-                <TrackRow
-                  key={song.id}
-                  song={song}
-                  album={albumById.get(song.albumId)}
-                  index={idx}
-                  isCurrent={currentSongId === song.id}
-                  isPlaying={isPlaying}
-                  isFavorite={favoriteSet.has(song.id)}
-                  onPlayToggle={(s) => onPlaySong(s, filteredSongs)}
-                  onToggleFavorite={onToggleFavorite}
-                  onAddToCollection={onAddToCollection}
-                  onOpenAlbum={onSelectAlbum}
-                />
-              ))}
+          ) : (
+            <div>
+              <div className="hidden md:grid grid-cols-[minmax(0,2.4fr)_minmax(0,0.9fr)_auto] items-center gap-3 px-4 pb-2 mb-1 border-b border-[var(--md-outline)] dark:border-white/[0.08] text-xs font-medium text-[var(--md-on-surface-variant)]">
+                <span># &nbsp;&nbsp; Titel</span>
+                <span>Album</span>
+                <span className="pr-2 inline-flex items-center justify-end gap-1">
+                  <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Dauer</span>
+                </span>
+              </div>
+              <div className="space-y-0.5">
+                {filteredSongs.map((song, idx) => (
+                  <TrackRow
+                    key={song.id}
+                    song={song}
+                    album={albumById.get(song.albumId)}
+                    index={idx}
+                    isCurrent={currentSongId === song.id}
+                    isPlaying={isPlaying}
+                    isFavorite={favoriteSet.has(song.id)}
+                    onPlayToggle={(s) => onPlaySong(s, filteredSongs)}
+                    onToggleFavorite={onToggleFavorite}
+                    onAddToCollection={onAddToCollection}
+                    onOpenAlbum={onSelectAlbum}
+                  />
+                ))}
+              </div>
             </div>
-          </div>
-        )}
-      </section>
+          )}
+        </section>
+      )}
     </div>
   );
 };

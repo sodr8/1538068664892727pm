@@ -156,7 +156,13 @@ export const NowPlayingPanel: React.FC<NowPlayingPanelProps> = ({
             </span>
           </div>
           <p className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)] truncate">
-            {formatAudioSpec(song, true)} · {song.bpm} BPM · {song.musicalKey}
+            {[
+              formatAudioSpec(song, true),
+              song.bpm > 0 ? `${song.bpm} BPM` : '',
+              song.musicalKey && song.musicalKey !== '—' ? song.musicalKey : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </p>
         </div>
 

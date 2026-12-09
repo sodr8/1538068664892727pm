@@ -123,6 +123,14 @@ function buildVorbisCommentPayload(tags?: ParsedAudioTags): Uint8Array | null {
   if (typeof tags.bpm === 'number' && Number.isFinite(tags.bpm)) {
     entries.push(`BPM=${Math.round(tags.bpm)}`);
   }
+  if (tags.musicalKey) entries.push(`INITIALKEY=${tags.musicalKey}`);
+  if (typeof tags.trackNumber === 'number' && Number.isFinite(tags.trackNumber)) {
+    entries.push(`TRACKNUMBER=${Math.round(tags.trackNumber)}`);
+  }
+  if (typeof tags.year === 'number' && Number.isFinite(tags.year)) {
+    entries.push(`DATE=${Math.round(tags.year)}`);
+  }
+  if (tags.lyrics) entries.push(`LYRICS=${tags.lyrics}`);
   if (entries.length === 0) return null;
 
   const encoder = new TextEncoder();

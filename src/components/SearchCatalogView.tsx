@@ -162,7 +162,7 @@ export const SearchCatalogView: React.FC<SearchCatalogViewProps> = ({
           </h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             {BROWSE_CATEGORIES.map((cat, idx) => {
-              const cover = albums[idx % albums.length]?.coverUrl;
+              const cover = albums.length > 0 ? albums[idx % albums.length]?.coverUrl : undefined;
               return (
                 <button
                   key={cat.label}
@@ -302,7 +302,9 @@ export const SearchCatalogView: React.FC<SearchCatalogViewProps> = ({
         {matchingSongs.length === 0 ? (
           <div className="py-12 px-6 text-center rounded-lg bg-[var(--md-surface-container-low)] space-y-4">
             <p className="text-sm text-[var(--md-on-surface-variant)]">
-              Keine passenden Titel für „{query.trim()}“ gefunden.
+              {query.trim()
+                ? `Keine passenden Titel für „${query.trim()}“ gefunden.`
+                : 'Der Katalog enthält aktuell noch keine Titel.'}
             </p>
             <button
               type="button"

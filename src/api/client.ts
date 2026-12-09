@@ -198,6 +198,20 @@ export async function updateSongLyrics(
   return handleJsonResponse<{ song: Song; bootstrap: BootstrapPayload }>(res);
 }
 
+export async function uploadSongLyricsFile(
+  songId: string,
+  lrcFile: File
+): Promise<{ song: Song; bootstrap: BootstrapPayload }> {
+  const fd = new FormData();
+  fd.append('lrcFile', lrcFile);
+  const res = await fetch(`/api/songs/${encodeURIComponent(songId)}/lyrics`, {
+    method: 'PUT',
+    headers: buildAuthHeaders(),
+    body: fd,
+  });
+  return handleJsonResponse<{ song: Song; bootstrap: BootstrapPayload }>(res);
+}
+
 export async function deleteSong(songId: string, _actorId?: string): Promise<BootstrapPayload> {
   const res = await fetch(`/api/songs/${encodeURIComponent(songId)}`, {
     method: 'DELETE',
