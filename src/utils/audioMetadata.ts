@@ -1,3 +1,5 @@
+import { normalizeLyricsText } from './lyrics';
+
 export interface ParsedAudioTags {
   title?: string;
   artist?: string;
@@ -104,10 +106,7 @@ function stripNullsAndTrim(text: string): string {
 }
 
 function cleanLyricsCandidate(raw: string): string {
-  return stripNullsAndTrim(raw)
-    .replace(/^\uFEFF/, '')
-    .replace(/\r\n?/g, '\n')
-    .trim();
+  return normalizeLyricsText(stripNullsAndTrim(raw)).trim();
 }
 
 function hasSyncedLrcTimestamps(text: string): boolean {
@@ -759,7 +758,12 @@ function decodeSyltPayload(payload: Uint8Array): string {
     cursor = textEndWithNull + 4;
     if (rawLine) {
       if (isMs) {
-        lines.push(`${formatMsToLrcTag(stampVal)}${rawLine}`);
+        const cleanedLine = rawLine.trim();
+        if (/^\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/.test(cleanedLine)) {
+          lines.push(cleanedLine);
+        } else {
+          lines.push(`${formatMsToLrcTag(stampVal)}${cleanedLine}`);
+        }
       } else {
         lines.push(rawLine);
       }

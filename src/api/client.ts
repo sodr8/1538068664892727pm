@@ -200,13 +200,124 @@ export async function deleteCollection(collectionId: string): Promise<BootstrapP
   return handleJsonResponse<BootstrapPayload>(res);
 }
 
-export async function uploadSong(formData: FormData): Promise<{ song: Song; bootstrap: BootstrapPayload }> {
-  const res = await fetch('/api/songs/upload', {
-    method: 'POST',
-    headers: buildAuthHeaders(),
-    body: formData,
+export interface UploadProgress {
+  phase: 'uploading' | 'processing';
+  loadedBytes: number;
+  totalBytes: number;
+  percent: number;
+}
+
+export class UploadCancelledError extends Error {
+  constructor(message = 'Upload abgebrochen.') {
+    super(message);
+    this.name = 'UploadCancelledError';
+  }
+}
+
+export function uploadSong(
+  formData: FormData,
+  options?: {
+    onProgress?: (progress: UploadProgress) => void;
+    signal?: AbortSignal;
+  }
+): Promise<{ song: Song; bootstrap: BootstrapPayload }> {
+  return new Promise((resolve, reject) => {
+    if (options?.signal?.aborted) {
+      reject(new UploadCancelledError());
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/songs/upload');
+
+    const headers = buildAuthHeaders();
+    for (const [key, value] of Object.entries(headers)) {
+      xhr.setRequestHeader(key, value);
+    }
+
+    let lastLoaded = 0;
+    let lastTotal = 0;
+
+    const cleanupSignal = () => {
+      if (options?.signal) {
+        options.signal.removeEventListener('abort', handleAbort);
+      }
+    };
+
+    const handleAbort = () => {
+      xhr.abort();
+    };
+
+    if (options?.signal) {
+      options.signal.addEventListener('abort', handleAbort, { once: true });
+    }
+
+    options?.onProgress?.({
+      phase: 'uploading',
+      loadedBytes: 0,
+      totalBytes: 0,
+      percent: 0,
+    });
+
+    xhr.upload.addEventListener('progress', (event) => {
+      if (!event.lengthComputable || event.total <= 0) return;
+      lastLoaded = event.loaded;
+      lastTotal = event.total;
+      const percent = Math.min(100, Math.max(0, Math.round((event.loaded / event.total) * 100)));
+      options?.onProgress?.({
+        phase: 'uploading',
+        loadedBytes: event.loaded,
+        totalBytes: event.total,
+        percent,
+      });
+    });
+
+    xhr.upload.addEventListener('load', () => {
+      const completedTotal = lastTotal || lastLoaded;
+      options?.onProgress?.({
+        phase: 'processing',
+        loadedBytes: completedTotal,
+        totalBytes: completedTotal,
+        percent: 100,
+      });
+    });
+
+    xhr.addEventListener('load', () => {
+      cleanupSignal();
+      let data: unknown = {};
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : {};
+      } catch {
+        data = {};
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        if (xhr.status === 401) {
+          clearAuthToken();
+        }
+        const record = data && typeof data === 'object' ? (data as { error?: unknown }) : {};
+        const message =
+          typeof record.error === 'string'
+            ? record.error
+            : `Anfrage fehlgeschlagen (${xhr.status})`;
+        reject(new Error(message));
+        return;
+      }
+      syncMediaTokenFromResponse(data);
+      resolve(data as { song: Song; bootstrap: BootstrapPayload });
+    });
+
+    xhr.addEventListener('error', () => {
+      cleanupSignal();
+      reject(new Error('Netzwerkfehler beim Hochladen der Datei.'));
+    });
+
+    xhr.addEventListener('abort', () => {
+      cleanupSignal();
+      reject(new UploadCancelledError());
+    });
+
+    xhr.send(formData);
   });
-  return handleJsonResponse<{ song: Song; bootstrap: BootstrapPayload }>(res);
 }
 
 export async function updateSong(

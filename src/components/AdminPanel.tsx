@@ -17,6 +17,7 @@ import {
   HardDrive,
   Inbox,
   Layers,
+  Loader2,
   Lock,
   MessageSquareQuote,
   Music2,
@@ -85,6 +86,18 @@ const STUDIO_COVERS = [
   { label: 'Sommerstudio (Leinen)', url: '/src/assets/images/album_sommerstudio_1796664412642.jpg' },
 ];
 
+const MB_FORMATTER = new Intl.NumberFormat('de-DE', {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+});
+
+function formatTransferBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${MB_FORMATTER.format(bytes / (1024 * 1024))} MB`;
+}
+
 export const AdminPanel: React.FC<AdminPanelProps> = ({
   data,
   currentSongId,
@@ -126,6 +139,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [uploadDetectedSpec, setUploadDetectedSpec] = useState<string | null>(null);
   const [uploadRequestId, setUploadRequestId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<api.UploadProgress | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
 
   const [editingSong, setEditingSong] = useState<Song | null>(null);
   const [editTitle, setEditTitle] = useState('');
@@ -141,6 +156,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     };
   }, [uploadExtractedCoverUrl]);
+
+  useEffect(() => {
+    return () => {
+      uploadAbortRef.current?.abort();
+    };
+  }, []);
 
   const filteredSongs = useMemo(() => {
     const q = songSearch.trim().toLowerCase();
@@ -181,7 +202,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setUploadDurationSec(null);
     setUploadDetectedSpec(null);
     setUploadRequestId(null);
+    setUploadProgress(null);
     setShowOptionalUploadMeta(false);
+  };
+
+  const cancelOrCloseUploadModal = () => {
+    if (uploadAbortRef.current) {
+      uploadAbortRef.current.abort();
+      uploadAbortRef.current = null;
+    }
+    setUploading(false);
+    setShowUploadModal(false);
+    resetUploadForm();
   };
 
   const handleAudioFileSelect = async (file: File | null) => {
@@ -286,7 +318,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setShowOptionalUploadMeta(true);
       return;
     }
+    const estimatedTotalBytes = (uploadAudioFile?.size ?? 0) + (uploadLrcFile?.size ?? 0);
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+
     setUploading(true);
+    setUploadProgress({
+      phase: 'uploading',
+      loadedBytes: 0,
+      totalBytes: estimatedTotalBytes,
+      percent: 0,
+    });
     setBannerMessage(null);
     try {
       const fd = new FormData();
@@ -314,7 +356,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         fd.append('lrcFile', uploadLrcFile);
       }
 
-      const res = await api.uploadSong(fd);
+      const res = await api.uploadSong(fd, {
+        signal: controller.signal,
+        onProgress: (progress) => {
+          setUploadProgress(
+            progress.totalBytes > 0
+              ? progress
+              : {
+                  ...progress,
+                  totalBytes: estimatedTotalBytes,
+                }
+          );
+        },
+      });
       onDataUpdated(res.bootstrap);
       resetUploadForm();
       setShowUploadModal(false);
@@ -323,12 +377,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         text: `Titel „${res.song.title}“ (${res.song.audioFormat ?? 'Audio'}) erfolgreich hochgeladen.`,
       });
     } catch (err) {
+      if (err instanceof api.UploadCancelledError || controller.signal.aborted) {
+        return;
+      }
       setBannerMessage({
         type: 'err',
         text: err instanceof Error ? err.message : 'Upload fehlgeschlagen.',
       });
     } finally {
+      if (uploadAbortRef.current === controller) {
+        uploadAbortRef.current = null;
+      }
       setUploading(false);
+      setUploadProgress(null);
     }
   };
 
@@ -2921,10 +2982,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setShowUploadModal(false);
-                  resetUploadForm();
-                }}
+                onClick={cancelOrCloseUploadModal}
                 aria-label="Upload-Fenster schließen"
                 className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full hover:bg-[var(--md-surface-container)]"
               >
@@ -2940,7 +2998,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </label>
                 <label
                   htmlFor="up-audio-file"
-                  className="flex items-center gap-2.5 min-h-[52px] px-4 rounded-xl bg-[var(--md-surface-container-low)] border border-dashed border-[var(--md-outline)] text-xs cursor-pointer hover:bg-[var(--md-surface-container)]"
+                  className={`flex items-center gap-2.5 min-h-[52px] px-4 rounded-xl bg-[var(--md-surface-container-low)] border border-dashed border-[var(--md-outline)] text-xs transition-opacity ${
+                    uploading
+                      ? 'opacity-60 pointer-events-none cursor-not-allowed'
+                      : 'cursor-pointer hover:bg-[var(--md-surface-container)]'
+                  }`}
                 >
                   <FileAudio className="w-4 h-4 shrink-0 text-[var(--md-primary-text)]" />
                   <span className="truncate">
@@ -2950,6 +3012,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <input
                   id="up-audio-file"
                   type="file"
+                  disabled={uploading}
                   accept="audio/*,.flac,.mp3,.wav,.ogg,.opus,.m4a,.aac,audio/flac,audio/x-flac"
                   onChange={(e) => {
                     void handleAudioFileSelect(e.target.files?.[0] ?? null);
@@ -2969,7 +3032,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </label>
                 <label
                   htmlFor="up-lrc-file"
-                  className="flex items-center gap-2.5 min-h-[52px] px-4 rounded-xl bg-[var(--md-surface-container-low)] border border-dashed border-[var(--md-outline)] text-xs cursor-pointer hover:bg-[var(--md-surface-container)]"
+                  className={`flex items-center gap-2.5 min-h-[52px] px-4 rounded-xl bg-[var(--md-surface-container-low)] border border-dashed border-[var(--md-outline)] text-xs transition-opacity ${
+                    uploading
+                      ? 'opacity-60 pointer-events-none cursor-not-allowed'
+                      : 'cursor-pointer hover:bg-[var(--md-surface-container)]'
+                  }`}
                 >
                   <FileText className="w-4 h-4 shrink-0 text-[var(--md-primary-text)]" />
                   <span className="truncate">
@@ -2979,6 +3046,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <input
                   id="up-lrc-file"
                   type="file"
+                  disabled={uploading}
                   accept=".lrc,.txt,text/plain"
                   onChange={(e) => {
                     void handleUploadLrcSelect(e.target.files?.[0] ?? null);
@@ -3047,8 +3115,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
+                  disabled={uploading}
                   onClick={() => setUploadLibraryIds([])}
-                  className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-full text-xs font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-full text-xs font-medium transition-colors disabled:opacity-60 ${
                     uploadLibraryIds.length === 0
                       ? 'bg-[var(--md-primary)] text-white'
                       : 'bg-[var(--md-surface)] border border-[var(--md-outline)] text-[var(--md-on-surface-variant)]'
@@ -3063,6 +3132,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <button
                       key={lib.id}
                       type="button"
+                      disabled={uploading}
                       onClick={() =>
                         setUploadLibraryIds((prev) =>
                           prev.includes(lib.id)
@@ -3070,7 +3140,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             : [...prev, lib.id]
                         )
                       }
-                      className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-full text-xs font-medium transition-colors ${
+                      className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-full text-xs font-medium transition-colors disabled:opacity-60 ${
                         selected
                           ? 'bg-[var(--md-primary)] text-white'
                           : 'bg-[var(--md-surface)] border border-[var(--md-outline)] text-[var(--md-on-surface)]'
@@ -3107,7 +3177,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </button>
 
               {showOptionalUploadMeta && (
-                <div className="p-4 space-y-4 border-t border-[var(--md-outline)] bg-[var(--md-surface)]">
+                <fieldset
+                  disabled={uploading}
+                  className="p-4 space-y-4 border-t border-[var(--md-outline)] bg-[var(--md-surface)] disabled:opacity-60"
+                >
                   <p className="text-xs text-[var(--md-on-surface-variant)]">
                     Alle Felder sind optional und überschreiben bei Bedarf die aus der Audiodatei gelesenen Tags.
                   </p>
@@ -3221,27 +3294,74 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       className="w-full p-3 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] font-mono-tabular text-xs"
                     />
                   </div>
-                </div>
+                </fieldset>
               )}
             </div>
+
+            {uploading && uploadProgress && (
+              <div
+                aria-live="polite"
+                className="p-4 rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Loader2 className="w-4 h-4 shrink-0 animate-spin text-[var(--md-primary-text)]" />
+                    <span className="text-xs font-semibold text-[var(--md-on-surface)] truncate">
+                      {uploadProgress.phase === 'processing'
+                        ? 'Audiodatei & Tags werden serverseitig verarbeitet...'
+                        : 'Datei wird hochgeladen...'}
+                    </span>
+                  </div>
+                  <span className="font-mono-tabular text-xs font-semibold text-[var(--md-primary-text)] shrink-0">
+                    {uploadProgress.percent}%
+                  </span>
+                </div>
+                <div
+                  role="progressbar"
+                  aria-label="Upload-Fortschritt"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={uploadProgress.percent}
+                  className="w-full h-2.5 rounded-full bg-[var(--md-surface-container)] overflow-hidden"
+                >
+                  <div
+                    className="w-full h-full rounded-full bg-[var(--md-primary)] origin-left transition-transform duration-150 ease-out"
+                    style={{ transform: `scaleX(${Math.max(0, Math.min(1, uploadProgress.percent / 100))})` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px] font-mono-tabular text-[var(--md-on-surface-variant)]">
+                  <span>
+                    {uploadProgress.totalBytes > 0
+                      ? `${formatTransferBytes(uploadProgress.loadedBytes)} / ${formatTransferBytes(uploadProgress.totalBytes)}`
+                      : 'Übertragung läuft...'}
+                  </span>
+                  <span>
+                    {uploadProgress.phase === 'processing'
+                      ? 'Cover & Metadaten werden gesichert'
+                      : 'Upload aktiv'}
+                  </span>
+                </div>
+              </div>
+            )}
 
             <div className="flex items-center justify-end gap-3 pt-2">
               <button
                 type="button"
-                onClick={() => {
-                  setShowUploadModal(false);
-                  resetUploadForm();
-                }}
-                className="min-h-[44px] px-4 rounded-full text-sm text-[var(--md-on-surface-variant)]"
+                onClick={cancelOrCloseUploadModal}
+                className="min-h-[44px] px-4 rounded-full text-sm text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)]"
               >
-                Abbrechen
+                {uploading ? 'Upload abbrechen' : 'Abbrechen'}
               </button>
               <button
                 type="submit"
                 disabled={uploading}
-                className="min-h-[44px] px-6 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium disabled:opacity-50"
+                className="min-h-[44px] px-6 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium disabled:opacity-50 font-mono-tabular"
               >
-                {uploading ? 'Lädt hoch...' : 'Veröffentlichen'}
+                {uploading
+                  ? uploadProgress?.phase === 'processing'
+                    ? 'Wird verarbeitet...'
+                    : `Lädt hoch (${uploadProgress?.percent ?? 0}%)`
+                  : 'Veröffentlichen'}
               </button>
             </div>
           </form>

@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { formatDuration, formatLrcTimestamp, formatTotalRuntime } from './format';
-import { getActiveLyricIndex, parseLyrics } from './lyrics';
+import {
+  detectAndRepairLrcIssues,
+  extractLrcMetadata,
+  getActiveLyricIndex,
+  parseLyrics,
+  repairLrcDuplicateTags,
+} from './lyrics';
 import {
   canUserAccessMediaFilename,
   canUserAccessSong,
@@ -215,6 +221,61 @@ test('LRC parser detects synced timestamps, strips UTF-8 BOM, ignores meta heade
   const plain = parseLyrics('Erste Zeile\nZweite Zeile');
   assert.equal(plain.isSynced, false);
   assert.equal(plain.lines.length, 2);
+});
+
+test('LRC background repair fixes duplicate, double-bracket, inline, and embedded metadata tags automatically', () => {
+  const dirtyLrc = [
+    '\uFEFF[[ti:Nachtfahrt]][ar:Klara Vogt]',
+    '[ti:Nachtfahrt]',
+    '[00:00.00][ar:Klara Vogt]',
+    '[[00:02.00]]Erste Zeile',
+    '[00:05.50][00:05.50]Doppelter Zeitstempel vorn',
+    '[00:09.00] [00:09.000] Abstand dazwischen',
+    '[00:12.34]Text mit [00:12.34] Inline-Duplikat',
+    '[00:15.00]Text mit Anhang [00:15.00]',
+    '[00:18.25]Doppelt auf einer Zeile [00:18.25]Doppelt auf einer Zeile',
+    '[00:21.00]<00:21.10>Wort <00:21.40>für <00:21.80>Wort',
+    '[00:25.00]Erste Hälfte [00:28.50]Zweite Hälfte',
+    '[00:32.00]Wiederholte Zeile',
+    '[00:32.00]Wiederholte Zeile',
+    '[00:36.00][01:05.00]Refrain bleibt doppelt verknüpft',
+  ].join('\r\n');
+
+  const repaired = detectAndRepairLrcIssues(dirtyLrc);
+  assert.ok(repaired.fixedCount > 0);
+  assert.deepEqual(extractLrcMetadata(dirtyLrc), {
+    title: 'Nachtfahrt',
+    artist: 'Klara Vogt',
+  });
+
+  const parsed = parseLyrics(dirtyLrc);
+  assert.equal(parsed.isSynced, true);
+  assert.deepEqual(
+    parsed.lines.map((l) => l.text),
+    [
+      'Erste Zeile',
+      'Doppelter Zeitstempel vorn',
+      'Abstand dazwischen',
+      'Text mit Inline-Duplikat',
+      'Text mit Anhang',
+      'Doppelt auf einer Zeile',
+      'Wort für Wort',
+      'Erste Hälfte',
+      'Zweite Hälfte',
+      'Wiederholte Zeile',
+      'Refrain bleibt doppelt verknüpft',
+      'Refrain bleibt doppelt verknüpft',
+    ]
+  );
+
+  // Ensure no bracketed timestamp or metadata tag leaked into any lyric text
+  for (const line of parsed.lines) {
+    assert.equal(/\[\d{1,3}:\d{2}|\[\w+:|<\d{1,3}:\d{2}/.test(line.text), false);
+  }
+
+  // Plain text with repeated chorus lines and section headers must stay untouched
+  const plainWithChorus = '[Verse 1]\nHallo Welt\n\n[Chorus]\nImmer wieder\nImmer wieder';
+  assert.equal(repairLrcDuplicateTags(plainWithChorus), plainWithChorus);
 });
 
 test('user settings normalization clamps volume and preserves partial updates', () => {

@@ -119,13 +119,31 @@ function saveExtractedCover(songId: string, cover: ParsedAudioCover): string | u
   return `/media/${filename}`;
 }
 
-function enrichSongFormatMetadata(song: Song): void {
+function enrichSongFormatMetadata(song: Song): boolean {
+  let changed = false;
   const legacyRecord = song as unknown as Record<string, unknown>;
-  if ('bpm' in legacyRecord) delete legacyRecord.bpm;
-  if ('genre' in legacyRecord) delete legacyRecord.genre;
-  if ('moods' in legacyRecord) delete legacyRecord.moods;
+  if ('bpm' in legacyRecord) {
+    delete legacyRecord.bpm;
+    changed = true;
+  }
+  if ('genre' in legacyRecord) {
+    delete legacyRecord.genre;
+    changed = true;
+  }
+  if ('moods' in legacyRecord) {
+    delete legacyRecord.moods;
+    changed = true;
+  }
   if (!song.audioFormat) {
     song.audioFormat = detectAudioFormat(song.audioUrl);
+    changed = true;
+  }
+  if (typeof song.lyrics === 'string' && song.lyrics.length > 0) {
+    const repairedLyrics = normalizeLyricsText(song.lyrics).trim();
+    if (repairedLyrics !== song.lyrics) {
+      song.lyrics = repairedLyrics;
+      changed = true;
+    }
   }
   if (song.audioUrl.startsWith('/media/') && (!song.sampleRateHz || !song.bitDepth || !song.coverUrl || !song.lyrics)) {
     const filePath = path.join(UPLOADS_DIR, path.basename(song.audioUrl));
@@ -134,21 +152,36 @@ function enrichSongFormatMetadata(song: Song): void {
         const stat = fs.statSync(filePath);
         const bytes = readAudioBytesForParsing(filePath, stat.size);
         const parsed = parseAudioFileBytes(bytes, song.audioUrl, undefined, stat.size);
-        song.audioFormat = parsed.format;
-        if (parsed.sampleRateHz && !song.sampleRateHz) song.sampleRateHz = parsed.sampleRateHz;
-        if (parsed.bitDepth && !song.bitDepth) song.bitDepth = parsed.bitDepth;
-        if (parsed.durationSec && song.durationSec <= 0) song.durationSec = parsed.durationSec;
+        if (song.audioFormat !== parsed.format) {
+          song.audioFormat = parsed.format;
+          changed = true;
+        }
+        if (parsed.sampleRateHz && !song.sampleRateHz) {
+          song.sampleRateHz = parsed.sampleRateHz;
+          changed = true;
+        }
+        if (parsed.bitDepth && !song.bitDepth) {
+          song.bitDepth = parsed.bitDepth;
+          changed = true;
+        }
+        if (parsed.durationSec && song.durationSec <= 0) {
+          song.durationSec = parsed.durationSec;
+          changed = true;
+        }
         if (!song.lyrics && parsed.tags.lyrics) {
           song.lyrics = normalizeLyricsText(parsed.tags.lyrics).trim();
+          changed = true;
         }
         if (!song.coverUrl && parsed.cover) {
           song.coverUrl = saveExtractedCover(song.id, parsed.cover);
+          if (song.coverUrl) changed = true;
         }
       } catch {
         // Ignore read error for non-standard files
       }
     }
   }
+  return changed;
 }
 
 function reconcileAdminFromEnv(state: DatabaseState): boolean {
@@ -324,10 +357,16 @@ function loadDatabase(): DatabaseState {
         if (!Array.isArray(parsed.musicLibraries)) {
           parsed.musicLibraries = [];
         }
+        let dbChanged = false;
         for (const s of parsed.songs) {
-          enrichSongFormatMetadata(s);
+          if (enrichSongFormatMetadata(s)) {
+            dbChanged = true;
+          }
         }
         if (reconcileAdminFromEnv(parsed)) {
+          dbChanged = true;
+        }
+        if (dbChanged) {
           saveDatabase(parsed);
         }
         return parsed;
