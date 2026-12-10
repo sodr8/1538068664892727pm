@@ -1,4 +1,5 @@
 import express from 'express';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
@@ -21,7 +22,7 @@ import {
   type ParsedAudioCover,
   type ParsedAudioTags,
 } from './src/utils/audioMetadata';
-import { normalizeLyricsText } from './src/utils/lyrics';
+import { extractLrcMetadata, normalizeLyricsText } from './src/utils/lyrics';
 import { sortSongRequests } from './src/utils/songRequests';
 import { ensureSynthesizedTrack } from './src/server/audioSynth';
 import {
@@ -504,7 +505,7 @@ const storage = multer.diskStorage({
       .toLowerCase()
       .replace(/[^a-z0-9_-]/g, '-')
       .slice(0, 40);
-    cb(null, `${Date.now()}-${base || 'media'}${ext}`);
+    cb(null, `${Date.now()}-${randomUUID().slice(0, 8)}-${base || 'media'}${ext}`);
   },
 });
 
@@ -1039,7 +1040,7 @@ async function startServer() {
         return;
       }
 
-      const songId = `s-${Date.now()}`;
+      const songId = `s-${Date.now()}-${randomUUID().slice(0, 6)}`;
       let audioUrl = '';
       let audioFormat = 'WAV';
       let sampleRateHz: number | undefined;
@@ -1078,14 +1079,22 @@ async function startServer() {
         ? deriveFallbackTagsFromFilename(audioFile.originalname)
         : { title: 'Unbenannter Titel', artist: 'Unbekannter Interpret' };
 
-      const finalTitle = title?.trim() || extractedTags.title || filenameFallback.title;
-      const finalArtist = artist?.trim() || extractedTags.artist || filenameFallback.artist;
-
-      const finalMusicalKey = musicalKey?.trim() || extractedTags.musicalKey || '';
       const finalLyrics =
         lrcFileText ||
         (lyrics ? normalizeLyricsText(lyrics).trim() : '') ||
         (extractedTags.lyrics ? normalizeLyricsText(extractedTags.lyrics).trim() : '');
+      const lrcMeta = finalLyrics ? extractLrcMetadata(finalLyrics) : {};
+
+      const finalTitle =
+        title?.trim() || extractedTags.title || lrcMeta.title || filenameFallback.title;
+      const finalArtist =
+        artist?.trim() ||
+        extractedTags.artist ||
+        (filenameFallback.artist !== 'Unbekannter Interpret'
+          ? filenameFallback.artist
+          : lrcMeta.artist || filenameFallback.artist);
+
+      const finalMusicalKey = musicalKey?.trim() || extractedTags.musicalKey || '';
 
       let coverUrl = coverFile ? `/media/${coverFile.filename}` : undefined;
       if (!coverUrl && extractedCover) {
@@ -1102,14 +1111,19 @@ async function startServer() {
         targetAlbum = db.albums.find((a) => a.id === albumId) ?? null;
       }
       if (!targetAlbum && albumId !== '__none__') {
-        const candidateAlbumName = (albumTitle?.trim() || extractedTags.album || '').trim();
+        const candidateAlbumName = (
+          albumTitle?.trim() ||
+          extractedTags.album ||
+          lrcMeta.album ||
+          ''
+        ).trim();
         if (candidateAlbumName) {
           const normalizedAlb = candidateAlbumName.toLowerCase();
           targetAlbum =
             db.albums.find((a) => a.title.trim().toLowerCase() === normalizedAlb) ?? null;
           if (!targetAlbum) {
             targetAlbum = {
-              id: `alb-${Date.now()}`,
+              id: `alb-${Date.now()}-${randomUUID().slice(0, 6)}`,
               title: candidateAlbumName,
               artist: finalArtist,
               releaseYear: extractedTags.year ?? new Date().getFullYear(),

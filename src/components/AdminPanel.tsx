@@ -13,6 +13,7 @@ import {
   ExternalLink,
   FileAudio,
   FileText,
+  FolderUp,
   Globe,
   HardDrive,
   Inbox,
@@ -64,6 +65,13 @@ import {
   getSongRequestStatusLabel,
   sortSongRequests,
 } from '../utils/songRequests';
+import {
+  buildDumpAudioCandidate,
+  buildDumpLrcCandidate,
+  isSupportedAudioFile,
+  isSupportedLyricsFile,
+  matchDumpFiles,
+} from '../utils/dumpUpload';
 import * as api from '../api/client';
 import { ArtworkCover } from './ArtworkCover';
 
@@ -96,6 +104,110 @@ function formatTransferBytes(bytes: number): string {
   if (bytes < 1024) return `${Math.round(bytes)} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${MB_FORMATTER.format(bytes / (1024 * 1024))} MB`;
+}
+
+type DumpItemStatus = 'queued' | 'uploading' | 'done' | 'error' | 'cancelled';
+
+interface DumpQueueItem {
+  id: string;
+  audioFile: File;
+  lrcFile: File | null;
+  artist: string;
+  title: string;
+  album?: string;
+  musicalKey?: string;
+  durationSec?: number;
+  format: string;
+  specLabel: string;
+  hasEmbeddedLyrics: boolean;
+  matchReason: 'stem' | 'artist-title' | 'tags' | 'title' | 'none';
+  status: DumpItemStatus;
+  phase: 'uploading' | 'processing';
+  loadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  error?: string;
+}
+
+async function collectFilesFromDataTransfer(dt: DataTransfer): Promise<File[]> {
+  const items = dt.items ? Array.from(dt.items) : [];
+  const entries = items
+    .map((item) => (typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null))
+    .filter((entry): entry is FileSystemEntry => entry !== null);
+
+  if (entries.length === 0) {
+    return Array.from(dt.files ?? []);
+  }
+
+  const collected: File[] = [];
+  const walkEntry = async (entry: FileSystemEntry): Promise<void> => {
+    if (entry.isFile) {
+      await new Promise<void>((resolve) => {
+        (entry as FileSystemFileEntry).file(
+          (file) => {
+            collected.push(file);
+            resolve();
+          },
+          () => resolve()
+        );
+      });
+      return;
+    }
+    if (entry.isDirectory) {
+      const reader = (entry as FileSystemDirectoryEntry).createReader();
+      await new Promise<void>((resolve) => {
+        const readNext = () => {
+          reader.readEntries(
+            async (batch) => {
+              if (!batch || batch.length === 0) {
+                resolve();
+                return;
+              }
+              for (const child of batch) {
+                await walkEntry(child);
+              }
+              readNext();
+            },
+            () => resolve()
+          );
+        };
+        readNext();
+      });
+    }
+  };
+
+  for (const entry of entries) {
+    await walkEntry(entry);
+  }
+  return collected.length > 0 ? collected : Array.from(dt.files ?? []);
+}
+
+async function probeAudioDurationQuick(file: File): Promise<number | undefined> {
+  if (typeof Audio === 'undefined') return undefined;
+  return new Promise<number | undefined>((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const probe = new Audio();
+    const timer = window.setTimeout(() => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(undefined);
+    }, 1200);
+    probe.preload = 'metadata';
+    probe.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      const dur =
+        Number.isFinite(probe.duration) && probe.duration > 0
+          ? Math.max(1, Math.round(probe.duration))
+          : undefined;
+      URL.revokeObjectURL(objectUrl);
+      resolve(dur);
+    };
+    probe.onerror = () => {
+      window.clearTimeout(timer);
+      URL.revokeObjectURL(objectUrl);
+      resolve(undefined);
+    };
+    probe.src = objectUrl;
+  });
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
@@ -142,6 +254,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [uploadProgress, setUploadProgress] = useState<api.UploadProgress | null>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
 
+  // --- TAB 1B: DUMP UPLOAD (BATCH DRAG & DROP) ---
+  const [showDumpModal, setShowDumpModal] = useState(false);
+  const [dumpDraggingOver, setDumpDraggingOver] = useState(false);
+  const [songsTabDragActive, setSongsTabDragActive] = useState(false);
+  const [dumpPreparing, setDumpPreparing] = useState(false);
+  const [dumpUploading, setDumpUploading] = useState(false);
+  const [dumpItems, setDumpItems] = useState<DumpQueueItem[]>([]);
+  const [dumpUnmatchedLrcs, setDumpUnmatchedLrcs] = useState<string[]>([]);
+  const [dumpLibraryIds, setDumpLibraryIds] = useState<string[]>([]);
+  const [dumpErrorNotice, setDumpErrorNotice] = useState<string | null>(null);
+  const dumpAbortRef = useRef<AbortController | null>(null);
+  const dumpCancelRequestedRef = useRef(false);
+  const dumpRunningRef = useRef(false);
+  const dumpLibraryIdsRef = useRef<string[]>([]);
+  dumpLibraryIdsRef.current = dumpLibraryIds;
+
   const [editingSong, setEditingSong] = useState<Song | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editArtist, setEditArtist] = useState('');
@@ -160,6 +288,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   useEffect(() => {
     return () => {
       uploadAbortRef.current?.abort();
+      dumpCancelRequestedRef.current = true;
+      dumpAbortRef.current?.abort();
     };
   }, []);
 
@@ -214,6 +344,297 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setUploading(false);
     setShowUploadModal(false);
     resetUploadForm();
+  };
+
+  const dumpStats = useMemo(() => {
+    const totalCount = dumpItems.length;
+    const doneCount = dumpItems.filter((item) => item.status === 'done').length;
+    const errorCount = dumpItems.filter((item) => item.status === 'error').length;
+    const cancelledCount = dumpItems.filter((item) => item.status === 'cancelled').length;
+    const queuedCount = dumpItems.filter((item) => item.status === 'queued').length;
+    const activeIndex = dumpItems.findIndex((item) => item.status === 'uploading');
+    const activeItem = activeIndex >= 0 ? dumpItems[activeIndex] : null;
+    const totalBatchBytes = dumpItems.reduce((sum, item) => sum + item.totalBytes, 0);
+    const loadedBatchBytes = dumpItems.reduce((sum, item) => {
+      if (item.status === 'done') return sum + item.totalBytes;
+      if (item.status === 'uploading') return sum + Math.min(item.totalBytes, item.loadedBytes);
+      return sum;
+    }, 0);
+    const overallPercent =
+      totalBatchBytes > 0
+        ? Math.min(100, Math.round((loadedBatchBytes / totalBatchBytes) * 100))
+        : totalCount > 0 && doneCount === totalCount
+          ? 100
+          : 0;
+    return {
+      totalCount,
+      doneCount,
+      errorCount,
+      cancelledCount,
+      queuedCount,
+      activeIndex,
+      activeItem,
+      totalBatchBytes,
+      loadedBatchBytes,
+      overallPercent,
+    };
+  }, [dumpItems]);
+
+  const runDumpBatch = async (itemsToRun: DumpQueueItem[]) => {
+    if (dumpRunningRef.current || itemsToRun.length === 0) return;
+    dumpRunningRef.current = true;
+    dumpCancelRequestedRef.current = false;
+    setDumpUploading(true);
+    setBannerMessage(null);
+
+    let successCount = 0;
+    let failCount = 0;
+
+    try {
+      for (const queuedItem of itemsToRun) {
+        if (queuedItem.status !== 'queued') continue;
+        if (dumpCancelRequestedRef.current) {
+          setDumpItems((prev) =>
+            prev.map((it) => (it.status === 'queued' ? { ...it, status: 'cancelled' } : it))
+          );
+          break;
+        }
+
+        const controller = new AbortController();
+        dumpAbortRef.current = controller;
+
+        setDumpItems((prev) =>
+          prev.map((it) =>
+            it.id === queuedItem.id
+              ? {
+                  ...it,
+                  status: 'uploading',
+                  phase: 'uploading',
+                  loadedBytes: 0,
+                  percent: 0,
+                  error: undefined,
+                }
+              : it
+          )
+        );
+
+        try {
+          const fd = new FormData();
+          fd.append('title', queuedItem.title);
+          fd.append('artist', queuedItem.artist);
+          if (queuedItem.album) fd.append('albumTitle', queuedItem.album);
+          if (queuedItem.musicalKey) fd.append('musicalKey', queuedItem.musicalKey);
+          if (dumpLibraryIdsRef.current.length > 0) {
+            fd.append('libraryIds', JSON.stringify(dumpLibraryIdsRef.current));
+          }
+          fd.append('uploadedBy', currentActorId);
+          if (queuedItem.durationSec && queuedItem.durationSec > 0) {
+            fd.append('durationSec', String(queuedItem.durationSec));
+          }
+          fd.append('audioFile', queuedItem.audioFile);
+          if (queuedItem.lrcFile) {
+            fd.append('lrcFile', queuedItem.lrcFile);
+          }
+
+          const res = await api.uploadSong(fd, {
+            signal: controller.signal,
+            onProgress: (progress) => {
+              setDumpItems((prev) =>
+                prev.map((it) =>
+                  it.id === queuedItem.id
+                    ? {
+                        ...it,
+                        phase: progress.phase,
+                        loadedBytes:
+                          progress.totalBytes > 0 ? progress.loadedBytes : it.loadedBytes,
+                        totalBytes:
+                          progress.totalBytes > 0 ? progress.totalBytes : it.totalBytes,
+                        percent: progress.percent,
+                      }
+                    : it
+                )
+              );
+            },
+          });
+
+          onDataUpdated(res.bootstrap);
+          successCount += 1;
+          setDumpItems((prev) =>
+            prev.map((it) =>
+              it.id === queuedItem.id
+                ? {
+                    ...it,
+                    status: 'done',
+                    phase: 'processing',
+                    loadedBytes: it.totalBytes,
+                    percent: 100,
+                  }
+                : it
+            )
+          );
+        } catch (err) {
+          if (err instanceof api.UploadCancelledError || controller.signal.aborted || dumpCancelRequestedRef.current) {
+            setDumpItems((prev) =>
+              prev.map((it) =>
+                it.id === queuedItem.id || it.status === 'queued'
+                  ? { ...it, status: 'cancelled' }
+                  : it
+              )
+            );
+            break;
+          }
+          failCount += 1;
+          setDumpItems((prev) =>
+            prev.map((it) =>
+              it.id === queuedItem.id
+                ? {
+                    ...it,
+                    status: 'error',
+                    error: err instanceof Error ? err.message : 'Upload fehlgeschlagen.',
+                  }
+                : it
+            )
+          );
+        } finally {
+          if (dumpAbortRef.current === controller) {
+            dumpAbortRef.current = null;
+          }
+        }
+      }
+
+      if (successCount > 0 && !dumpCancelRequestedRef.current) {
+        setBannerMessage({
+          type: failCount > 0 ? 'err' : 'ok',
+          text:
+            failCount > 0
+              ? `Dump-Upload: ${successCount} Titel hinzugefügt, ${failCount} fehlgeschlagen.`
+              : `Dump-Upload abgeschlossen: ${successCount} Titel automatisch hinzugefügt.`,
+        });
+      }
+    } finally {
+      dumpAbortRef.current = null;
+      dumpRunningRef.current = false;
+      setDumpUploading(false);
+    }
+  };
+
+  const handleDumpFilesIncoming = async (rawFiles: File[]) => {
+    if (dumpRunningRef.current || dumpPreparing) return;
+
+    const audioFiles = rawFiles.filter((f) => isSupportedAudioFile(f));
+    const lrcFiles = rawFiles.filter((f) => !isSupportedAudioFile(f) && isSupportedLyricsFile(f));
+
+    setShowDumpModal(true);
+
+    if (audioFiles.length === 0) {
+      setDumpErrorNotice(
+        lrcFiles.length > 0
+          ? 'Nur .lrc-Dateien erkannt. Bitte ziehe Audiodateien (.flac, .mp3, .wav, .ogg, .opus, .m4a) zusammen mit den passenden .lrc-Dateien hinein.'
+          : 'Keine unterstützten Audiodateien gefunden (.flac, .mp3, .wav, .ogg, .opus, .m4a).'
+      );
+      return;
+    }
+
+    setDumpErrorNotice(null);
+    setDumpPreparing(true);
+    setDumpUnmatchedLrcs([]);
+
+    try {
+      const audioCandidates = await Promise.all(
+        audioFiles.map(async (file, idx) => {
+          const id = `dump-a-${Date.now()}-${idx}`;
+          try {
+            const probeSlice = file.slice(0, Math.min(file.size, 48 * 1024 * 1024));
+            const bytes = new Uint8Array(await probeSlice.arrayBuffer());
+            const parsed = parseAudioFileBytes(bytes, file.name, file.type, file.size);
+            const durationSec = parsed.durationSec || (await probeAudioDurationQuick(file));
+            return buildDumpAudioCandidate(id, file, {
+              format: parsed.format,
+              sampleRateHz: parsed.sampleRateHz,
+              bitDepth: parsed.bitDepth,
+              durationSec,
+              tags: parsed.tags,
+              hasCover: Boolean(parsed.cover),
+            });
+          } catch {
+            const durationSec = await probeAudioDurationQuick(file);
+            return buildDumpAudioCandidate(id, file, { durationSec });
+          }
+        })
+      );
+
+      const lrcCandidates = await Promise.all(
+        lrcFiles.map(async (file, idx) => {
+          const text = await file.text().catch(() => '');
+          return buildDumpLrcCandidate(`dump-l-${Date.now()}-${idx}`, file, text);
+        })
+      );
+
+      const { matchedPairs, unmatchedLrcs } = matchDumpFiles(audioCandidates, lrcCandidates);
+
+      const newQueue: DumpQueueItem[] = matchedPairs.map((pair) => {
+        const totalBytes = pair.audio.file.size + (pair.lrc?.file.size ?? 0);
+        return {
+          id: pair.audio.id,
+          audioFile: pair.audio.file,
+          lrcFile: pair.lrc?.file ?? null,
+          artist: pair.resolvedArtist,
+          title: pair.resolvedTitle,
+          album: pair.resolvedAlbum,
+          musicalKey: pair.audio.musicalKey,
+          durationSec: pair.audio.durationSec,
+          format: pair.audio.format,
+          specLabel: pair.audio.specLabel,
+          hasEmbeddedLyrics: pair.audio.hasEmbeddedLyrics,
+          matchReason: pair.matchReason,
+          status: 'queued',
+          phase: 'uploading',
+          loadedBytes: 0,
+          totalBytes,
+          percent: 0,
+        };
+      });
+
+      setDumpItems(newQueue);
+      setDumpUnmatchedLrcs(unmatchedLrcs.map((l) => l.file.name));
+      setDumpPreparing(false);
+
+      void runDumpBatch(newQueue);
+    } catch (err) {
+      setDumpPreparing(false);
+      setDumpErrorNotice(
+        err instanceof Error ? err.message : 'Dateien konnten nicht analysiert werden.'
+      );
+    }
+  };
+
+  const retryFailedDumpItems = () => {
+    if (dumpRunningRef.current) return;
+    const nextQueue = dumpItems.map((item) =>
+      item.status === 'error' || item.status === 'cancelled'
+        ? {
+            ...item,
+            status: 'queued' as const,
+            phase: 'uploading' as const,
+            loadedBytes: 0,
+            percent: 0,
+            error: undefined,
+          }
+        : item
+    );
+    setDumpItems(nextQueue);
+    void runDumpBatch(nextQueue);
+  };
+
+  const cancelOrCloseDumpModal = () => {
+    if (dumpRunningRef.current) {
+      dumpCancelRequestedRef.current = true;
+      dumpAbortRef.current?.abort();
+      return;
+    }
+    setShowDumpModal(false);
+    setDumpDraggingOver(false);
+    setDumpErrorNotice(null);
   };
 
   const handleAudioFileSelect = async (file: File | null) => {
@@ -1040,17 +1461,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
         <div className="flex items-center gap-3 shrink-0">
           {activeTab === 'songs' && (
-            <button
-              type="button"
-              onClick={() => {
-                resetUploadForm();
-                setShowUploadModal(true);
-              }}
-              className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92 whitespace-nowrap shrink-0"
-            >
-              <Upload className="w-4 h-4" />
-              <span>Titel hochladen</span>
-            </button>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => {
+                  setDumpErrorNotice(null);
+                  setShowDumpModal(true);
+                }}
+                className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-full bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] border border-[var(--md-outline)] text-sm font-medium text-[var(--md-on-surface)] whitespace-nowrap shrink-0"
+              >
+                <FolderUp className="w-4 h-4 text-[var(--md-primary-text)]" />
+                <span>Dump-Upload</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  resetUploadForm();
+                  setShowUploadModal(true);
+                }}
+                className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92 whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Titel hochladen</span>
+              </button>
+            </div>
           )}
           {activeTab === 'libraries' && (
             <button
@@ -1175,9 +1609,48 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
         {/* Main Admin Content Area */}
         <div className="min-w-0 space-y-6">
-          {/* TAB 1: SONGS TABLE */}
+          {/* TAB 1: SONGS TABLE (also accepts direct Dump-Upload file drops) */}
           {activeTab === 'songs' && (
-            <div className="space-y-4">
+            <div
+              className="relative space-y-4"
+              onDragEnter={(e) => {
+                if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+                e.preventDefault();
+                setSongsTabDragActive(true);
+              }}
+              onDragOver={(e) => {
+                if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'copy';
+                if (!songsTabDragActive) setSongsTabDragActive(true);
+              }}
+              onDragLeave={(e) => {
+                if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+                setSongsTabDragActive(false);
+              }}
+              onDrop={(e) => {
+                if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+                e.preventDefault();
+                setSongsTabDragActive(false);
+                void (async () => {
+                  const files = await collectFilesFromDataTransfer(e.dataTransfer);
+                  void handleDumpFilesIncoming(files);
+                })();
+              }}
+            >
+              {songsTabDragActive && (
+                <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 backdrop-blur-sm p-6 pointer-events-none">
+                  <div className="w-full max-w-lg rounded-3xl border-2 border-dashed border-[var(--md-primary)] bg-[var(--md-surface)] p-8 text-center space-y-2 shadow-2xl">
+                    <FolderUp className="w-10 h-10 mx-auto text-[var(--md-primary-text)]" />
+                    <p className="font-display text-lg font-semibold text-[var(--md-on-surface)]">
+                      Dateien für Dump-Upload loslassen
+                    </p>
+                    <p className="text-xs text-[var(--md-on-surface-variant)]">
+                      Audiodateien (.flac, .mp3, .wav, .ogg, .opus, .m4a) und passende .lrc werden automatisch nach Artist – Title zugeordnet und hochgeladen.
+                    </p>
+                  </div>
+                </div>
+              )}
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                 <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1">
                   <input
@@ -3511,6 +3984,356 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Dump-Upload Modal (Batch Drag & Drop with Auto Artist-Title & .lrc Matching) */}
+      {showDumpModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dump-upload-title"
+        >
+          <div className="w-full max-w-3xl glass-panel rounded-3xl p-6 space-y-5 shadow-2xl border border-[var(--md-outline)] max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <h2 id="dump-upload-title" className="font-display text-lg font-semibold text-[var(--md-on-surface)]">
+                  Dump-Upload
+                </h2>
+                <p className="text-xs text-[var(--md-on-surface-variant)] mt-0.5">
+                  Audiodateien (.flac, .mp3, .wav, .ogg, .opus, .m4a) und passende .lrc-Dateien hineinziehen — Zuordnung nach Artist – Title und Upload starten automatisch.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={cancelOrCloseDumpModal}
+                aria-label="Dump-Upload schließen"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full hover:bg-[var(--md-surface-container)] shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Target Musiksammlung Selector for Batch */}
+            <div className="p-4 rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-[var(--md-on-surface)]">
+                  Ziel-Musiksammlung für diesen Batch (nur für Admins sichtbar)
+                </p>
+                <span className="text-[11px] text-[var(--md-on-surface-variant)]">
+                  Standard: Hauptspeicher
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={dumpUploading || dumpPreparing}
+                  onClick={() => setDumpLibraryIds([])}
+                  className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-full text-xs font-medium transition-colors disabled:opacity-60 ${
+                    dumpLibraryIds.length === 0
+                      ? 'bg-[var(--md-primary)] text-white'
+                      : 'bg-[var(--md-surface)] border border-[var(--md-outline)] text-[var(--md-on-surface-variant)]'
+                  }`}
+                >
+                  <HardDrive className="w-3.5 h-3.5" />
+                  <span>Hauptspeicher (Standard)</span>
+                </button>
+                {musicLibraries.map((lib) => {
+                  const selected = dumpLibraryIds.includes(lib.id);
+                  return (
+                    <button
+                      key={lib.id}
+                      type="button"
+                      disabled={dumpUploading || dumpPreparing}
+                      onClick={() =>
+                        setDumpLibraryIds((prev) =>
+                          prev.includes(lib.id)
+                            ? prev.filter((id) => id !== lib.id)
+                            : [...prev, lib.id]
+                        )
+                      }
+                      className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-full text-xs font-medium transition-colors disabled:opacity-60 ${
+                        selected
+                          ? 'bg-[var(--md-primary)] text-white'
+                          : 'bg-[var(--md-surface)] border border-[var(--md-outline)] text-[var(--md-on-surface)]'
+                      }`}
+                    >
+                      {lib.visibility === 'restricted' && <Lock className="w-3 h-3" />}
+                      <span>{lib.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Dropzone */}
+            <label
+              htmlFor="dump-files-input"
+              onDragEnter={(e) => {
+                if (dumpUploading || dumpPreparing) return;
+                if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setDumpDraggingOver(true);
+              }}
+              onDragOver={(e) => {
+                if (dumpUploading || dumpPreparing) return;
+                if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = 'copy';
+                if (!dumpDraggingOver) setDumpDraggingOver(true);
+              }}
+              onDragLeave={(e) => {
+                e.stopPropagation();
+                if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+                setDumpDraggingOver(false);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setDumpDraggingOver(false);
+                if (dumpUploading || dumpPreparing) return;
+                void (async () => {
+                  const files = await collectFilesFromDataTransfer(e.dataTransfer);
+                  void handleDumpFilesIncoming(files);
+                })();
+              }}
+              className={`block rounded-2xl border border-dashed p-6 text-center transition-colors ${
+                dumpUploading || dumpPreparing
+                  ? 'opacity-60 pointer-events-none border-[var(--md-outline)] bg-[var(--md-surface-container-low)]'
+                  : dumpDraggingOver
+                    ? 'border-[var(--md-primary)] bg-[var(--md-primary)]/10 cursor-copy'
+                    : 'border-[var(--md-outline)] bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container)] cursor-pointer'
+              }`}
+            >
+              <FolderUp className="w-7 h-7 mx-auto text-[var(--md-primary-text)] mb-2" />
+              <p className="text-sm font-medium text-[var(--md-on-surface)]">
+                {dumpPreparing
+                  ? 'Analysiere Audiodateien & ordne .lrc-Dateien zu...'
+                  : 'Dateien oder Ordner hierher ziehen, oder klicken zum Auswählen'}
+              </p>
+              <p className="text-xs text-[var(--md-on-surface-variant)] mt-1">
+                Unterstützt z. B. „Interpret - Titel.flac“ + „Interpret - Titel.lrc“ sowie eingebettete Tags &amp; Cover.
+              </p>
+              <input
+                id="dump-files-input"
+                type="file"
+                multiple
+                disabled={dumpUploading || dumpPreparing}
+                accept="audio/*,.flac,.mp3,.wav,.ogg,.opus,.m4a,.aac,.lrc,.txt,text/plain"
+                onChange={(e) => {
+                  const files = e.target.files ? Array.from(e.target.files) : [];
+                  e.target.value = '';
+                  if (files.length > 0) {
+                    void handleDumpFilesIncoming(files);
+                  }
+                }}
+                className="sr-only"
+              />
+            </label>
+
+            {dumpErrorNotice && (
+              <div
+                role="alert"
+                className="px-4 py-3 rounded-2xl bg-red-500/10 border border-red-500/25 text-xs text-red-700 dark:text-red-300"
+              >
+                {dumpErrorNotice}
+              </div>
+            )}
+
+            {/* Overall Batch Progress Bar */}
+            {(dumpPreparing || dumpItems.length > 0) && (
+              <div
+                aria-live="polite"
+                className="p-4 rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {dumpPreparing || dumpUploading ? (
+                      <Loader2 className="w-4 h-4 shrink-0 animate-spin text-[var(--md-primary-text)]" />
+                    ) : dumpStats.errorCount > 0 ? (
+                      <XCircle className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    )}
+                    <span className="text-xs font-semibold text-[var(--md-on-surface)] truncate">
+                      {dumpPreparing
+                        ? 'Dateien werden eingelesen & zugeordnet...'
+                        : dumpUploading && dumpStats.activeItem
+                          ? `Titel ${dumpStats.activeIndex + 1} von ${dumpStats.totalCount}: ${dumpStats.activeItem.artist} – ${dumpStats.activeItem.title}`
+                          : dumpStats.cancelledCount > 0 && dumpStats.doneCount < dumpStats.totalCount
+                            ? `Upload abgebrochen (${dumpStats.doneCount} von ${dumpStats.totalCount} hinzugefügt)`
+                            : `${dumpStats.doneCount} von ${dumpStats.totalCount} Titeln hinzugefügt`}
+                    </span>
+                  </div>
+                  <span className="font-mono-tabular text-xs font-semibold text-[var(--md-primary-text)] shrink-0">
+                    {dumpPreparing ? '0%' : `${dumpStats.overallPercent}%`}
+                  </span>
+                </div>
+
+                <div
+                  role="progressbar"
+                  aria-label="Gesamtfortschritt Dump-Upload"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={dumpPreparing ? 0 : dumpStats.overallPercent}
+                  className="w-full h-2.5 rounded-full bg-[var(--md-surface-container)] overflow-hidden"
+                >
+                  <div
+                    className="w-full h-full rounded-full bg-[var(--md-primary)] origin-left transition-transform duration-150 ease-out"
+                    style={{
+                      transform: `scaleX(${Math.max(
+                        0,
+                        Math.min(1, (dumpPreparing ? 0 : dumpStats.overallPercent) / 100)
+                      )})`,
+                    }}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-tabular text-[var(--md-on-surface-variant)]">
+                  <span>
+                    {dumpStats.totalBatchBytes > 0
+                      ? `${formatTransferBytes(dumpStats.loadedBatchBytes)} / ${formatTransferBytes(dumpStats.totalBatchBytes)}`
+                      : 'Bereit'}
+                  </span>
+                  <span>
+                    {dumpStats.doneCount} fertig
+                    {dumpStats.queuedCount > 0 ? ` · ${dumpStats.queuedCount} wartend` : ''}
+                    {dumpStats.errorCount > 0 ? ` · ${dumpStats.errorCount} fehlerhaft` : ''}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Matched Track Queue List */}
+            {dumpItems.length > 0 && (
+              <div className="overflow-hidden rounded-2xl border border-[var(--md-outline)] bg-[var(--md-surface-container-low)]">
+                <div className="divide-y divide-[var(--md-outline)] max-h-[300px] overflow-y-auto">
+                  {dumpItems.map((item, idx) => (
+                    <div key={item.id} className="px-4 py-3 space-y-1.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="font-mono-tabular text-xs text-[var(--md-on-surface-variant)] w-5 shrink-0">
+                            {idx + 1}.
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-[var(--md-on-surface)] truncate">
+                              {item.artist} – {item.title}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-x-1.5 text-xs text-[var(--md-on-surface-variant)]">
+                              <span className="font-mono-tabular">
+                                {item.format} · {formatTransferBytes(item.totalBytes)}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span className="truncate max-w-[240px]">
+                                {item.lrcFile
+                                  ? `Lyrics: ${item.lrcFile.name}`
+                                  : item.hasEmbeddedLyrics
+                                    ? 'Lyrics: Eingebettet'
+                                    : 'Ohne .lrc'}
+                              </span>
+                              {item.album && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="truncate max-w-[160px]">Album: {item.album}</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="shrink-0 text-right font-mono-tabular text-xs">
+                          {item.status === 'queued' && (
+                            <span className="text-[var(--md-on-surface-variant)]">Wartend</span>
+                          )}
+                          {item.status === 'uploading' && (
+                            <span className="inline-flex items-center gap-1.5 text-[var(--md-primary-text)] font-semibold">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>
+                                {item.phase === 'processing'
+                                  ? 'Verarbeitet...'
+                                  : `${item.percent}%`}
+                              </span>
+                            </span>
+                          )}
+                          {item.status === 'done' && (
+                            <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-medium">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Hinzugefügt</span>
+                            </span>
+                          )}
+                          {item.status === 'error' && (
+                            <span className="inline-flex items-center gap-1.5 text-red-600 dark:text-red-400 font-medium">
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>{item.error || 'Fehler'}</span>
+                            </span>
+                          )}
+                          {item.status === 'cancelled' && (
+                            <span className="text-[var(--md-on-surface-variant)]">Abgebrochen</span>
+                          )}
+                        </div>
+                      </div>
+
+                      {item.status === 'uploading' && (
+                        <div className="pl-8">
+                          <div className="w-full h-1.5 rounded-full bg-[var(--md-surface-container)] overflow-hidden">
+                            <div
+                              className="w-full h-full rounded-full bg-[var(--md-primary)] origin-left transition-transform duration-150 ease-out"
+                              style={{
+                                transform: `scaleX(${Math.max(0, Math.min(1, item.percent / 100))})`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {dumpUnmatchedLrcs.length > 0 && (
+              <p className="text-xs text-[var(--md-on-surface-variant)]">
+                Nicht zugeordnete .lrc-Dateien ({dumpUnmatchedLrcs.length}): {dumpUnmatchedLrcs.join(', ')}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
+              {!dumpUploading && !dumpPreparing && dumpItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDumpItems([]);
+                    setDumpUnmatchedLrcs([]);
+                    setDumpErrorNotice(null);
+                  }}
+                  className="min-h-[44px] px-4 rounded-full text-sm text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)]"
+                >
+                  Liste leeren
+                </button>
+              )}
+              {!dumpUploading &&
+                !dumpPreparing &&
+                (dumpStats.errorCount > 0 || dumpStats.cancelledCount > 0) && (
+                  <button
+                    type="button"
+                    onClick={retryFailedDumpItems}
+                    className="min-h-[44px] px-5 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92"
+                  >
+                    Fehlende erneut hochladen
+                  </button>
+                )}
+              <button
+                type="button"
+                onClick={cancelOrCloseDumpModal}
+                className="min-h-[44px] px-5 rounded-full bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] text-sm font-medium text-[var(--md-on-surface)]"
+              >
+                {dumpUploading ? 'Upload abbrechen' : 'Schließen'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -9,6 +9,13 @@ import {
   repairLrcDuplicateTags,
 } from './lyrics';
 import {
+  buildDumpAudioCandidate,
+  buildDumpLrcCandidate,
+  isSupportedAudioFile,
+  isSupportedLyricsFile,
+  matchDumpFiles,
+} from './dumpUpload';
+import {
   canUserAccessMediaFilename,
   canUserAccessSong,
   DEFAULT_USER_SETTINGS,
@@ -276,6 +283,71 @@ test('LRC background repair fixes duplicate, double-bracket, inline, and embedde
   // Plain text with repeated chorus lines and section headers must stay untouched
   const plainWithChorus = '[Verse 1]\nHallo Welt\n\n[Chorus]\nImmer wieder\nImmer wieder';
   assert.equal(repairLrcDuplicateTags(plainWithChorus), plainWithChorus);
+});
+
+test('Dump-Upload matches audio files with .lrc by stem, Artist - Title, and embedded tags', () => {
+  assert.equal(isSupportedAudioFile({ name: 'Klara Vogt - Nachtschicht.flac' }), true);
+  assert.equal(isSupportedAudioFile({ name: 'track.opus' }), true);
+  assert.equal(isSupportedAudioFile({ name: 'cover.jpg' }), false);
+  assert.equal(isSupportedLyricsFile({ name: 'Klara Vogt - Nachtschicht.lrc' }), true);
+
+  const audios = [
+    buildDumpAudioCandidate('a1', { name: 'Klara Vogt - Nachtschicht.flac', size: 12_000_000 }),
+    buildDumpAudioCandidate('a2', { name: '01 - Milo_Brenner_-_Schaltkreis.opus', size: 4_000_000 }),
+    buildDumpAudioCandidate(
+      'a3',
+      { name: 'raw_master_03.wav', size: 22_000_000 },
+      {
+        format: 'WAV',
+        tags: { artist: 'Nordfunk', title: 'Kaltes Echo', album: 'Sendepause' },
+      }
+    ),
+    buildDumpAudioCandidate('a4', { name: 'Studio Nord - Instrumental.mp3', size: 5_000_000 }),
+  ];
+
+  const lrcs = [
+    buildDumpLrcCandidate(
+      'l1',
+      { name: 'Klara Vogt - Nachtschicht.lrc', size: 640 },
+      '[00:02.00]Licht am Kai'
+    ),
+    buildDumpLrcCandidate(
+      'l2',
+      { name: 'Milo Brenner - Schaltkreis.lrc', size: 512 },
+      '[00:04.00]Spannung steigt'
+    ),
+    buildDumpLrcCandidate(
+      'l3',
+      { name: '03_sync_lyrics.lrc', size: 480 },
+      '[ar:Nordfunk]\n[ti:Kaltes Echo]\n[00:01.00]Rauschen im Raum'
+    ),
+    buildDumpLrcCandidate(
+      'l4',
+      { name: 'Fremder Interpret - Unbekannt.lrc', size: 300 },
+      '[00:01.00]Passt zu keinem Track'
+    ),
+  ];
+
+  const result = matchDumpFiles(audios, lrcs);
+  assert.equal(result.matchedPairs.length, 4);
+  assert.equal(result.matchedPairs[0].lrc?.file.name, 'Klara Vogt - Nachtschicht.lrc');
+  assert.equal(result.matchedPairs[0].resolvedArtist, 'Klara Vogt');
+  assert.equal(result.matchedPairs[0].resolvedTitle, 'Nachtschicht');
+
+  assert.equal(result.matchedPairs[1].lrc?.file.name, 'Milo Brenner - Schaltkreis.lrc');
+  assert.equal(result.matchedPairs[1].resolvedArtist, 'Milo Brenner');
+  assert.equal(result.matchedPairs[1].resolvedTitle, 'Schaltkreis');
+
+  assert.equal(result.matchedPairs[2].lrc?.file.name, '03_sync_lyrics.lrc');
+  assert.equal(result.matchedPairs[2].resolvedArtist, 'Nordfunk');
+  assert.equal(result.matchedPairs[2].resolvedTitle, 'Kaltes Echo');
+  assert.equal(result.matchedPairs[2].resolvedAlbum, 'Sendepause');
+
+  assert.equal(result.matchedPairs[3].lrc, null);
+  assert.deepEqual(
+    result.unmatchedLrcs.map((l) => l.file.name),
+    ['Fremder Interpret - Unbekannt.lrc']
+  );
 });
 
 test('user settings normalization clamps volume and preserves partial updates', () => {
