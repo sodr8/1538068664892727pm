@@ -6,6 +6,9 @@ import type {
   Song,
   SongRequest,
   SongRequestStatus,
+  SystemStatusResponse,
+  SystemUpdateApplyResponse,
+  SystemUpdateCheckResponse,
   User,
   UserRole,
   UserStatus,
@@ -355,3 +358,74 @@ export async function deleteSongRequest(requestId: string, _actorId?: string): P
   });
   return handleJsonResponse<BootstrapPayload>(res);
 }
+
+export async function fetchSystemStatus(): Promise<SystemStatusResponse> {
+  const res = await fetch('/api/system/status', {
+    headers: buildAuthHeaders(),
+  });
+  return handleJsonResponse<SystemStatusResponse>(res);
+}
+
+export async function saveSystemSettings(payload: { githubRepo: string }): Promise<SystemStatusResponse> {
+  const res = await fetch('/api/system/settings', {
+    method: 'PATCH',
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  return handleJsonResponse<SystemStatusResponse>(res);
+}
+
+export async function checkSystemUpdates(): Promise<SystemUpdateCheckResponse> {
+  const res = await fetch('/api/system/updates/check', {
+    headers: buildAuthHeaders(),
+  });
+  return handleJsonResponse<SystemUpdateCheckResponse>(res);
+}
+
+export async function installGithubRelease(tagName: string): Promise<SystemUpdateApplyResponse> {
+  const res = await fetch('/api/system/updates/install-release', {
+    method: 'POST',
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ tagName }),
+  });
+  return handleJsonResponse<SystemUpdateApplyResponse>(res);
+}
+
+export async function uploadUpdateBundle(file: File): Promise<SystemUpdateApplyResponse> {
+  const fd = new FormData();
+  fd.append('updateFile', file);
+  const res = await fetch('/api/system/updates/upload', {
+    method: 'POST',
+    headers: buildAuthHeaders(),
+    body: fd,
+  });
+  return handleJsonResponse<SystemUpdateApplyResponse>(res);
+}
+
+export async function rollbackSystemUpdate(): Promise<SystemUpdateApplyResponse> {
+  const res = await fetch('/api/system/updates/rollback', {
+    method: 'POST',
+    headers: buildAuthHeaders(),
+  });
+  return handleJsonResponse<SystemUpdateApplyResponse>(res);
+}
+
+export async function restartSystemService(): Promise<SystemUpdateApplyResponse> {
+  const res = await fetch('/api/system/restart', {
+    method: 'POST',
+    headers: buildAuthHeaders(),
+  });
+  return handleJsonResponse<SystemUpdateApplyResponse>(res);
+}
+
+export async function pingServerHealth(): Promise<{ ok: boolean; version?: string; commit?: string } | null> {
+  try {
+    const res = await fetch('/api/health', { cache: 'no-store' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { ok?: boolean; version?: string; commit?: string };
+    return data.ok ? { ok: true, version: data.version, commit: data.commit } : null;
+  } catch {
+    return null;
+  }
+}
+

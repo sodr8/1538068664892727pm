@@ -25,6 +25,7 @@ WORKDIR /app
 ARG APP_VERSION=1.0.0
 ARG GIT_SHA=local
 ARG BUILD_DATE=unknown
+ARG GITHUB_REPO=""
 
 LABEL org.opencontainers.image.title="pizzaschleppa Music" \
       org.opencontainers.image.description="Minimalist Spotify-inspired FLAC & Audio Streaming Platform ready for Reverse Proxy deployment" \
@@ -41,7 +42,8 @@ ENV NODE_ENV=production \
     ADMIN_EMAIL="" \
     ADMIN_PASSWORD="" \
     APP_VERSION="${APP_VERSION}" \
-    GIT_SHA="${GIT_SHA}"
+    GIT_SHA="${GIT_SHA}" \
+    UPDATE_GITHUB_REPO_DEFAULT="${GITHUB_REPO}"
 
 RUN mkdir -p /app/data/uploads && chown -R node:node /app
 
@@ -57,4 +59,4 @@ VOLUME ["/app/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
-CMD ["node", "dist/server.mjs"]
+CMD ["node", "dist/launcher.mjs"]

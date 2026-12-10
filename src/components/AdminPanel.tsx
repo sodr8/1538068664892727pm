@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -9,15 +9,19 @@ import {
   Clock,
   Clock3,
   Disc3,
+  DownloadCloud,
   ExternalLink,
   FileAudio,
   FileText,
   Inbox,
   MessageSquareQuote,
   Music2,
+  PackageCheck,
   Pencil,
   Play,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Save,
   Shield,
   SlidersHorizontal,
@@ -34,6 +38,9 @@ import type {
   Song,
   SongRequest,
   SongRequestStatus,
+  SystemStatusResponse,
+  SystemUpdateApplyResponse,
+  SystemUpdateCheckResponse,
   User,
   UserRole,
 } from '../types';
@@ -55,7 +62,7 @@ import {
 import * as api from '../api/client';
 import { ArtworkCover } from './ArtworkCover';
 
-type AdminTab = 'songs' | 'requests' | 'albums' | 'lyrics' | 'users';
+type AdminTab = 'songs' | 'requests' | 'albums' | 'lyrics' | 'users' | 'system';
 
 interface AdminPanelProps {
   data: BootstrapPayload;
@@ -98,7 +105,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [uploadAlbumTitle, setUploadAlbumTitle] = useState('');
   const [uploadGenre, setUploadGenre] = useState('');
   const [uploadMoods, setUploadMoods] = useState('');
-  const [uploadBpm, setUploadBpm] = useState('');
   const [uploadKey, setUploadKey] = useState('');
   const [uploadSynthStyle, setUploadSynthStyle] = useState<'ambient' | 'electronic' | 'acoustic' | 'indie'>('indie');
   const [uploadLyrics, setUploadLyrics] = useState('');
@@ -106,6 +112,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [uploadLrcFile, setUploadLrcFile] = useState<File | null>(null);
   const [uploadLrcStatus, setUploadLrcStatus] = useState<string | null>(null);
   const [uploadExtractedTags, setUploadExtractedTags] = useState<ParsedAudioTags | null>(null);
+  const [uploadExtractedCoverUrl, setUploadExtractedCoverUrl] = useState<string | null>(null);
   const [uploadDurationSec, setUploadDurationSec] = useState<number | null>(null);
   const [uploadDetectedSpec, setUploadDetectedSpec] = useState<string | null>(null);
   const [uploadRequestId, setUploadRequestId] = useState<string | null>(null);
@@ -116,9 +123,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [editArtist, setEditArtist] = useState('');
   const [editAlbumId, setEditAlbumId] = useState('');
   const [editGenre, setEditGenre] = useState('');
-  const [editBpm, setEditBpm] = useState('');
   const [editKey, setEditKey] = useState('');
   const [editMoods, setEditMoods] = useState('');
+
+  useEffect(() => {
+    return () => {
+      if (uploadExtractedCoverUrl) {
+        URL.revokeObjectURL(uploadExtractedCoverUrl);
+      }
+    };
+  }, [uploadExtractedCoverUrl]);
 
   const filteredSongs = useMemo(() => {
     const q = songSearch.trim().toLowerCase();
@@ -139,13 +153,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setUploadAlbumTitle('');
     setUploadGenre('');
     setUploadMoods('');
-    setUploadBpm('');
     setUploadKey('');
     setUploadLyrics('');
     setUploadAudioFile(null);
     setUploadLrcFile(null);
     setUploadLrcStatus(null);
     setUploadExtractedTags(null);
+    setUploadExtractedCoverUrl(null);
     setUploadDurationSec(null);
     setUploadDetectedSpec(null);
     setUploadRequestId(null);
@@ -157,10 +171,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setUploadDurationSec(null);
     setUploadDetectedSpec(null);
     setUploadExtractedTags(null);
+    setUploadExtractedCoverUrl(null);
     if (!file) return;
 
     try {
-      const sliceSize = Math.min(file.size, 4 * 1024 * 1024);
+      const sliceSize = Math.min(file.size, 48 * 1024 * 1024);
       const slice = file.slice(0, sliceSize);
       const buffer = await slice.arrayBuffer();
       const parsed = parseAudioFileBytes(new Uint8Array(buffer), file.name, file.type, file.size);
@@ -171,6 +186,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         title: parsed.tags.title || fallback.title,
         artist: parsed.tags.artist || fallback.artist,
       });
+
+      if (parsed.cover && parsed.cover.data.byteLength > 0) {
+        const blob = new Blob([new Uint8Array(parsed.cover.data)], { type: parsed.cover.mimeType });
+        setUploadExtractedCoverUrl(URL.createObjectURL(blob));
+      }
 
       let resolvedDuration = parsed.durationSec ?? null;
       if (!resolvedDuration && typeof document !== 'undefined') {
@@ -258,7 +278,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (uploadAlbumTitle.trim()) fd.append('albumTitle', uploadAlbumTitle.trim());
       if (uploadGenre.trim()) fd.append('genre', uploadGenre.trim());
       if (uploadMoods.trim()) fd.append('moods', uploadMoods.trim());
-      if (uploadBpm.trim()) fd.append('bpm', uploadBpm.trim());
       if (uploadKey.trim()) fd.append('musicalKey', uploadKey.trim());
       if (uploadLyrics.trim()) fd.append('lyrics', uploadLyrics.trim());
       fd.append('synthStyle', uploadSynthStyle);
@@ -300,7 +319,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setEditArtist(song.artist);
     setEditAlbumId(song.albumId);
     setEditGenre(song.genre);
-    setEditBpm(song.bpm > 0 ? String(song.bpm) : '');
     setEditKey(song.musicalKey);
     setEditMoods(song.moods.join(', '));
   };
@@ -309,13 +327,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     e.preventDefault();
     if (!editingSong) return;
     try {
-      const parsedBpm = editBpm.trim() ? Number.parseInt(editBpm, 10) : 0;
       const res = await api.updateSong(editingSong.id, {
         title: editTitle,
         artist: editArtist,
         albumId: editAlbumId,
         genre: editGenre.trim() || 'Offen',
-        bpm: Number.isFinite(parsedBpm) ? parsedBpm : 0,
         musicalKey: editKey.trim(),
         moods: editMoods
           .split(',')
@@ -619,12 +635,182 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setShowUploadModal(true);
   };
 
+  // --- TAB 6: SYSTEM & UPDATES ---
+  const [systemStatus, setSystemStatus] = useState<SystemStatusResponse | null>(null);
+  const [systemLoading, setSystemLoading] = useState(false);
+  const [githubRepoInput, setGithubRepoInput] = useState('');
+  const [savingRepo, setSavingRepo] = useState(false);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateCheckResult, setUpdateCheckResult] = useState<SystemUpdateCheckResponse | null>(null);
+  const [manualUpdateFile, setManualUpdateFile] = useState<File | null>(null);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [restartingNotice, setRestartingNotice] = useState<string | null>(null);
+
+  const loadSystemStatus = async () => {
+    setSystemLoading(true);
+    try {
+      const status = await api.fetchSystemStatus();
+      setSystemStatus(status);
+      setGithubRepoInput(status.githubRepo || '');
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Systemstatus konnte nicht geladen werden.',
+      });
+    } finally {
+      setSystemLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'system' && !systemStatus && !systemLoading) {
+      void loadSystemStatus();
+    }
+  }, [activeTab]);
+
+  const waitForRestartAndReload = async (res: SystemUpdateApplyResponse) => {
+    setBannerMessage({ type: 'ok', text: res.message });
+    if (!res.restarting) {
+      await loadSystemStatus();
+      return;
+    }
+
+    setRestartingNotice(
+      `Dienst startet mit Version ${res.targetVersion} neu. Verbindung wird automatisch wiederhergestellt...`
+    );
+
+    const startedAt = Date.now();
+    await new Promise((r) => window.setTimeout(r, 1200));
+
+    while (Date.now() - startedAt < 35000) {
+      const health = await api.pingServerHealth();
+      if (health?.ok) {
+        window.location.reload();
+        return;
+      }
+      await new Promise((r) => window.setTimeout(r, 1200));
+    }
+
+    setRestartingNotice(
+      'Der Dienst benötigt etwas länger zum Starten. Bitte Seite in wenigen Sekunden neu laden.'
+    );
+  };
+
+  const handleSaveGithubRepo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingRepo(true);
+    setBannerMessage(null);
+    try {
+      const updated = await api.saveSystemSettings({ githubRepo: githubRepoInput });
+      setSystemStatus(updated);
+      setUpdateCheckResult(null);
+      setBannerMessage({
+        type: 'ok',
+        text: updated.githubRepo
+          ? `GitHub-Repository „${updated.githubRepo}“ gespeichert.`
+          : 'GitHub-Repository-Einstellung geleert.',
+      });
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Repository konnte nicht gespeichert werden.',
+      });
+    } finally {
+      setSavingRepo(false);
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdates(true);
+    setBannerMessage(null);
+    try {
+      const result = await api.checkSystemUpdates();
+      setUpdateCheckResult(result);
+      await loadSystemStatus();
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Update-Prüfung fehlgeschlagen.',
+      });
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  const handleInstallRelease = async (tagName: string) => {
+    setApplyingUpdate(true);
+    setBannerMessage(null);
+    try {
+      const res = await api.installGithubRelease(tagName);
+      await waitForRestartAndReload(res);
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Update-Installation fehlgeschlagen.',
+      });
+    } finally {
+      setApplyingUpdate(false);
+    }
+  };
+
+  const handleUploadUpdateBundle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualUpdateFile) return;
+    setApplyingUpdate(true);
+    setBannerMessage(null);
+    try {
+      const res = await api.uploadUpdateBundle(manualUpdateFile);
+      setManualUpdateFile(null);
+      await waitForRestartAndReload(res);
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Update-Paket konnte nicht installiert werden.',
+      });
+    } finally {
+      setApplyingUpdate(false);
+    }
+  };
+
+  const handleRollbackUpdate = async () => {
+    setApplyingUpdate(true);
+    setBannerMessage(null);
+    try {
+      const res = await api.rollbackSystemUpdate();
+      await waitForRestartAndReload(res);
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Rollback fehlgeschlagen.',
+      });
+    } finally {
+      setApplyingUpdate(false);
+    }
+  };
+
+  const handleManualRestart = async () => {
+    setApplyingUpdate(true);
+    setBannerMessage(null);
+    try {
+      const res = await api.restartSystemService();
+      await waitForRestartAndReload(res);
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Neustart fehlgeschlagen.',
+      });
+    } finally {
+      setApplyingUpdate(false);
+    }
+  };
+
   const tabLabels: Record<AdminTab, string> = {
     songs: 'Titel & Upload',
     requests: 'Song-Anfragen',
     albums: 'Alben konfigurieren',
     lyrics: 'Lyrics-Editor',
     users: 'Nutzerverwaltung',
+    system: 'System & Updates',
   };
 
   return (
@@ -689,6 +875,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <span>Nutzer anlegen</span>
             </button>
           )}
+          {activeTab === 'system' && (
+            <button
+              type="button"
+              onClick={() => void loadSystemStatus()}
+              disabled={systemLoading || applyingUpdate}
+              className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-full bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] text-sm font-medium disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-4 h-4 ${systemLoading ? 'animate-spin' : ''}`} />
+              <span>Status aktualisieren</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -727,6 +924,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               { id: 'albums', label: 'Alben', icon: Disc3, count: data.albums.length },
               { id: 'lyrics', label: 'Lyrics-Editor', icon: MessageSquareQuote },
               { id: 'users', label: 'Nutzer', icon: Users, count: data.users.length },
+              { id: 'system', label: 'System & Updates', icon: DownloadCloud },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -779,7 +977,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <th className="hidden md:table-cell py-3 px-2.5">Album</th>
                       <th className="hidden lg:table-cell py-3 px-2.5">Genre</th>
                       <th className="hidden sm:table-cell py-3 px-2.5">Format</th>
-                      <th className="hidden xl:table-cell py-3 px-2 text-right">BPM</th>
                       <th className="hidden sm:table-cell py-3 px-2 text-right">Dauer</th>
                       <th className="hidden lg:table-cell py-3 px-2 text-right">Plays</th>
                       <th className="py-3 pl-2 pr-4 text-right">Aktionen</th>
@@ -789,7 +986,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     {filteredSongs.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={8}
+                          colSpan={7}
                           className="py-12 px-6 text-center text-sm text-[var(--md-on-surface-variant)]"
                         >
                           {data.songs.length === 0
@@ -850,9 +1047,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                   {specTechOnly}
                                 </div>
                               )}
-                            </td>
-                            <td className="hidden xl:table-cell py-2.5 px-2 text-right font-mono-tabular text-xs text-[var(--md-on-surface-variant)]">
-                              {song.bpm > 0 ? song.bpm : '—'}
                             </td>
                             <td className="hidden sm:table-cell py-2.5 px-2 text-right font-mono-tabular text-xs text-[var(--md-on-surface-variant)]">
                               {formatDuration(song.durationSec)}
@@ -1743,6 +1937,305 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             </div>
           )}
+
+          {/* TAB 6: SYSTEM & IN-CONTAINER UPDATES */}
+          {activeTab === 'system' && (
+            <div className="space-y-6">
+              {restartingNotice && (
+                <div className="p-4 rounded-2xl bg-[var(--md-primary-container)] text-[var(--md-primary-text)] flex flex-wrap items-center justify-between gap-3 border border-[var(--md-primary)]/30">
+                  <div className="flex items-center gap-3 text-sm font-medium">
+                    <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                    <span>{restartingNotice}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="min-h-[36px] px-4 rounded-full bg-[var(--md-primary)] text-white text-xs font-medium"
+                  >
+                    Jetzt neu laden
+                  </button>
+                </div>
+              )}
+
+              {systemStatus?.updateState.status === 'rolled_back' && systemStatus.updateState.errorMessage && (
+                <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-sm text-amber-800 dark:text-amber-300">
+                  <p className="font-semibold">Automatischer Rollback ausgeführt</p>
+                  <p className="text-xs mt-1">{systemStatus.updateState.errorMessage}</p>
+                </div>
+              )}
+
+              {/* Version & Runtime Summary */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="p-4 rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] space-y-1">
+                  <p className="text-xs text-[var(--md-on-surface-variant)]">Aktive Version</p>
+                  <p className="font-display text-xl font-bold font-mono-tabular text-[var(--md-on-surface)]">
+                    v{systemStatus?.version ?? '—'}
+                  </p>
+                  <p className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)] truncate">
+                    Commit {systemStatus?.commit ?? '—'}
+                    {systemStatus?.isHotUpdated ? ' · In-Container-Update' : ' · Container-Build'}
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] space-y-1">
+                  <p className="text-xs text-[var(--md-on-surface-variant)]">Laufzeit &amp; Neustart</p>
+                  <p className="font-display text-xl font-bold text-[var(--md-on-surface)]">
+                    {systemStatus?.managedRestart ? 'Integrierter Supervisor' : 'Standard-Prozess'}
+                  </p>
+                  <p className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)]">
+                    Node {systemStatus?.nodeVersion ?? '—'} · Laufzeit{' '}
+                    {systemStatus ? formatDuration(systemStatus.uptimeSec) : '—'}
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] flex flex-col justify-between gap-3">
+                  <div>
+                    <p className="text-xs text-[var(--md-on-surface-variant)]">Sicherung &amp; Dienststeuerung</p>
+                    <p className="text-xs text-[var(--md-on-surface)] mt-1">
+                      {systemStatus?.backupAvailable
+                        ? 'Vorherige Version als Rollback-Sicherung verfügbar.'
+                        : 'Noch kein Rollback-Backup angelegt.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {systemStatus?.backupAvailable && (
+                      <button
+                        type="button"
+                        onClick={handleRollbackUpdate}
+                        disabled={applyingUpdate}
+                        className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-full bg-[var(--md-surface-container-high)] hover:bg-[var(--md-surface-container)] text-xs font-medium disabled:opacity-50"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Rollback</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleManualRestart}
+                      disabled={applyingUpdate}
+                      className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-full bg-[var(--md-surface-container-high)] hover:bg-[var(--md-surface-container)] text-xs font-medium disabled:opacity-50"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Dienst neu starten</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Option 1: GitHub Releases Self-Update */}
+              <section className="p-5 rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-base font-semibold text-[var(--md-on-surface)]">
+                      Direkt-Update über GitHub Releases
+                    </h2>
+                    <p className="text-xs text-[var(--md-on-surface-variant)] mt-0.5">
+                      Lädt das geprüfte App-Bundle (.tar.gz + SHA-256) direkt in den laufenden Container, ohne das Docker-Image neu pullen zu müssen.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCheckUpdates}
+                    disabled={checkingUpdates || applyingUpdate || !systemStatus?.githubRepo}
+                    className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-full bg-[var(--md-primary)] text-white text-xs sm:text-sm font-medium hover:opacity-92 disabled:opacity-50"
+                  >
+                    <DownloadCloud className={`w-4 h-4 ${checkingUpdates ? 'animate-pulse' : ''}`} />
+                    <span>{checkingUpdates ? 'Suche läuft...' : 'Nach Updates suchen'}</span>
+                  </button>
+                </div>
+
+                <form onSubmit={handleSaveGithubRepo} className="flex flex-col sm:flex-row gap-2.5">
+                  <div className="flex-1">
+                    <label htmlFor="sys-github-repo" className="sr-only">
+                      GitHub-Repository
+                    </label>
+                    <input
+                      id="sys-github-repo"
+                      type="text"
+                      value={githubRepoInput}
+                      onChange={(e) => setGithubRepoInput(e.target.value)}
+                      disabled={Boolean(systemStatus?.githubRepoLocked)}
+                      placeholder="besitzer/repository (z. B. nutzer/pizzaschleppa-music)"
+                      className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm font-mono-tabular disabled:opacity-65"
+                    />
+                  </div>
+                  {!systemStatus?.githubRepoLocked && (
+                    <button
+                      type="submit"
+                      disabled={savingRepo}
+                      className="min-h-[42px] px-4 rounded-xl bg-[var(--md-surface-container-high)] hover:bg-[var(--md-surface-container)] text-xs sm:text-sm font-medium disabled:opacity-50"
+                    >
+                      {savingRepo ? 'Speichert...' : 'Repository speichern'}
+                    </button>
+                  )}
+                </form>
+
+                {systemStatus?.githubRepoLocked && (
+                  <p className="text-[11px] text-[var(--md-on-surface-variant)]">
+                    Durch Container-Umgebungsvariable <code>UPDATE_GITHUB_REPO</code> vorgegeben.
+                  </p>
+                )}
+
+                {updateCheckResult && (
+                  <div className="space-y-3 pt-2 border-t border-[var(--md-outline)]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-medium text-[var(--md-on-surface)]">
+                        {updateCheckResult.hasUpdate && updateCheckResult.latestInstallable
+                          ? `Neue Version verfügbar: v${updateCheckResult.latestInstallable.version}`
+                          : `Installierte Version v${updateCheckResult.currentVersion} ist aktuell.`}
+                      </span>
+                      <span className="font-mono-tabular text-[var(--md-on-surface-variant)]">
+                        Geprüft: {new Date(updateCheckResult.checkedAt).toLocaleString('de-DE')}
+                      </span>
+                    </div>
+
+                    {updateCheckResult.releases.length === 0 ? (
+                      <p className="text-xs text-[var(--md-on-surface-variant)]">
+                        Keine veröffentlichten GitHub Releases gefunden.
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {updateCheckResult.releases.slice(0, 5).map((rel) => {
+                          const safeHref = rel.htmlUrl.startsWith('https://') ? rel.htmlUrl : '';
+                          return (
+                            <div
+                              key={rel.tagName}
+                              className="p-3.5 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                            >
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-display font-semibold text-sm text-[var(--md-on-surface)]">
+                                    {rel.name || rel.tagName}
+                                  </span>
+                                  <span className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)]">
+                                    {rel.tagName}
+                                  </span>
+                                  {rel.isCurrent && (
+                                    <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                                      Installiert
+                                    </span>
+                                  )}
+                                  {!rel.isCurrent && rel.isNewer && (
+                                    <span className="text-[11px] font-medium text-[var(--md-primary-text)]">
+                                      Neu
+                                    </span>
+                                  )}
+                                  {rel.hasChecksumAsset && (
+                                    <span className="text-[11px] text-[var(--md-on-surface-variant)]">
+                                      · SHA-256 verifiziert
+                                    </span>
+                                  )}
+                                </div>
+                                {rel.publishedAt && (
+                                  <p className="text-[11px] text-[var(--md-on-surface-variant)]">
+                                    Veröffentlicht am {new Date(rel.publishedAt).toLocaleDateString('de-DE')}
+                                    {rel.bundleSizeBytes
+                                      ? ` · ${(rel.bundleSizeBytes / 1024).toFixed(0)} KB Update-Paket`
+                                      : ''}
+                                  </p>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                {safeHref && (
+                                  <a
+                                    href={safeHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 min-h-[38px] px-3 rounded-lg bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container)] text-xs"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                    <span>Notes</span>
+                                  </a>
+                                )}
+                                {rel.hasBundleAsset ? (
+                                  <button
+                                    type="button"
+                                    disabled={applyingUpdate || rel.isCurrent}
+                                    onClick={() => void handleInstallRelease(rel.tagName)}
+                                    className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-full bg-[var(--md-primary)] text-white text-xs font-medium disabled:opacity-45"
+                                  >
+                                    <PackageCheck className="w-3.5 h-3.5" />
+                                    <span>{rel.isCurrent ? 'Aktiv' : 'Installieren'}</span>
+                                  </button>
+                                ) : (
+                                  <span className="text-[11px] text-[var(--md-on-surface-variant)]">
+                                    Kein Bundle-Asset
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+
+              {/* Option 2: Manual Update Bundle Upload */}
+              <section className="p-5 rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] space-y-3">
+                <div>
+                  <h2 className="font-display text-base font-semibold text-[var(--md-on-surface)]">
+                    Update-Paket manuell hochladen (.tar.gz)
+                  </h2>
+                  <p className="text-xs text-[var(--md-on-surface-variant)] mt-0.5">
+                    Für Offline-Umgebungen oder eigene Builds: lade ein mit <code>npm run build:update-bundle</code> oder über GitHub Releases erzeugtes <code>.tar.gz</code>-Archiv direkt hoch.
+                  </p>
+                </div>
+
+                <form onSubmit={handleUploadUpdateBundle} className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
+                  <label
+                    htmlFor="sys-update-file"
+                    className="flex-1 flex items-center gap-2.5 min-h-[46px] px-4 rounded-xl bg-[var(--md-surface)] border border-dashed border-[var(--md-outline)] text-xs cursor-pointer hover:bg-[var(--md-surface-container)]"
+                  >
+                    <Upload className="w-4 h-4 shrink-0 text-[var(--md-primary-text)]" />
+                    <span className="truncate">
+                      {manualUpdateFile ? manualUpdateFile.name : 'Update-Archiv (.tar.gz) auswählen...'}
+                    </span>
+                  </label>
+                  <input
+                    id="sys-update-file"
+                    type="file"
+                    accept=".tar.gz,.tgz,application/gzip,application/x-gzip"
+                    onChange={(e) => setManualUpdateFile(e.target.files?.[0] ?? null)}
+                    className="sr-only"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!manualUpdateFile || applyingUpdate}
+                    className="min-h-[46px] px-5 rounded-full bg-[var(--md-on-surface)] text-[var(--md-canvas)] text-xs sm:text-sm font-medium disabled:opacity-45 whitespace-nowrap"
+                  >
+                    {applyingUpdate ? 'Installiere...' : 'Paket installieren & neu starten'}
+                  </button>
+                </form>
+              </section>
+
+              {/* Update History */}
+              {systemStatus && systemStatus.updateState.history.length > 0 && (
+                <section className="p-5 rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] space-y-3">
+                  <h2 className="font-display text-base font-semibold text-[var(--md-on-surface)]">
+                    Update-Verlauf
+                  </h2>
+                  <div className="divide-y divide-[var(--md-outline)] text-xs">
+                    {systemStatus.updateState.history.slice(0, 8).map((item, idx) => (
+                      <div key={`${item.timestamp}-${idx}`} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <p className="font-medium text-[var(--md-on-surface)]">
+                            {item.action === 'rollback' ? 'Rollback' : 'Update'}: v{item.fromVersion} → v{item.toVersion}
+                          </p>
+                          <p className="text-[var(--md-on-surface-variant)]">{item.source}</p>
+                        </div>
+                        <span className="font-mono-tabular text-[var(--md-on-surface-variant)]">
+                          {new Date(item.timestamp).toLocaleString('de-DE')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -1764,7 +2257,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   Neuen Titel hochladen
                 </h2>
                 <p className="text-xs text-[var(--md-on-surface-variant)] mt-0.5">
-                  Titel, Interpret, Album, Genre, BPM und Songtext werden automatisch aus Datei-Tags oder .lrc übernommen.
+                  Titel, Interpret, Album, Genre, Cover und Songtext werden automatisch aus Datei-Tags oder .lrc übernommen.
                 </p>
                 {uploadRequestId && (
                   <p className="text-xs text-[var(--md-primary-text)] mt-0.5">
@@ -1789,7 +2282,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label htmlFor="up-audio-file" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                  Audiodatei (FLAC, MP3, WAV, OGG, M4A — max. 150 MB)
+                  Audiodatei (FLAC, MP3, WAV, OGG, Opus, M4A — max. 150 MB)
                 </label>
                 <label
                   htmlFor="up-audio-file"
@@ -1848,28 +2341,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             {/* Live Tag Preview Box */}
             {uploadExtractedTags && (
-              <div className="p-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] space-y-1.5 text-xs">
-                <p className="font-medium text-[var(--md-on-surface)]">
-                  Aus Datei-Tags erkannt (werden automatisch verwendet):
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[var(--md-on-surface-variant)]">
-                  <span className="truncate">Titel: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.title}</strong></span>
-                  <span className="truncate">Interpret: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.artist}</strong></span>
-                  {uploadExtractedTags.album && (
-                    <span className="truncate">Album: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.album}</strong></span>
-                  )}
-                  {uploadExtractedTags.genre && (
-                    <span className="truncate">Genre: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.genre}</strong></span>
-                  )}
-                  {uploadExtractedTags.bpm && (
-                    <span className="font-mono-tabular">BPM: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.bpm}</strong></span>
-                  )}
-                  {uploadExtractedTags.musicalKey && (
-                    <span>Tonart: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.musicalKey}</strong></span>
-                  )}
-                  {uploadExtractedTags.lyrics && !uploadLrcFile && (
-                    <span>Songtext: <strong className="text-[var(--md-on-surface)]">Eingebettet erkannt</strong></span>
-                  )}
+              <div className="p-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] flex items-start gap-3.5 text-xs">
+                {uploadExtractedCoverUrl && (
+                  <img
+                    src={uploadExtractedCoverUrl}
+                    alt="Erkanntes Cover"
+                    className="w-14 h-14 rounded-lg object-cover shrink-0 border border-[var(--md-outline)]"
+                  />
+                )}
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <p className="font-medium text-[var(--md-on-surface)]">
+                    Aus Datei-Tags erkannt (werden automatisch verwendet):
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[var(--md-on-surface-variant)]">
+                    <span className="truncate">Titel: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.title}</strong></span>
+                    <span className="truncate">Interpret: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.artist}</strong></span>
+                    {uploadExtractedTags.album && (
+                      <span className="truncate">Album: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.album}</strong></span>
+                    )}
+                    {uploadExtractedTags.genre && (
+                      <span className="truncate">Genre: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.genre}</strong></span>
+                    )}
+                    {uploadExtractedTags.musicalKey && (
+                      <span>Tonart: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.musicalKey}</strong></span>
+                    )}
+                    {uploadExtractedCoverUrl && (
+                      <span>Cover: <strong className="text-[var(--md-on-surface)]">Eingebettet erkannt</strong></span>
+                    )}
+                    {uploadExtractedTags.lyrics && !uploadLrcFile && (
+                      <span>
+                        Songtext:{' '}
+                        <strong className="text-[var(--md-on-surface)]">
+                          {parseLyrics(uploadExtractedTags.lyrics).isSynced
+                            ? 'Zeitsynchron (eingebettet)'
+                            : 'Eingebettet erkannt'}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
             )}
@@ -1983,33 +2492,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
                       />
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div className="space-y-1">
-                        <label htmlFor="up-bpm" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                          BPM (optional)
-                        </label>
-                        <input
-                          id="up-bpm"
-                          type="number"
-                          value={uploadBpm}
-                          onChange={(e) => setUploadBpm(e.target.value)}
-                          placeholder={uploadExtractedTags?.bpm ? String(uploadExtractedTags.bpm) : '—'}
-                          className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm font-mono-tabular"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label htmlFor="up-key" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                          Tonart (optional)
-                        </label>
-                        <input
-                          id="up-key"
-                          type="text"
-                          value={uploadKey}
-                          onChange={(e) => setUploadKey(e.target.value)}
-                          placeholder={uploadExtractedTags?.musicalKey || '—'}
-                          className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
-                        />
-                      </div>
+                    <div className="space-y-1">
+                      <label htmlFor="up-key" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Tonart (optional)
+                      </label>
+                      <input
+                        id="up-key"
+                        type="text"
+                        value={uploadKey}
+                        onChange={(e) => setUploadKey(e.target.value)}
+                        placeholder={uploadExtractedTags?.musicalKey || '—'}
+                        className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                      />
                     </div>
                     {!uploadAudioFile && (
                       <div className="space-y-1">
@@ -2155,18 +2649,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   value={editGenre}
                   onChange={(e) => setEditGenre(e.target.value)}
                   className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="ed-bpm" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                  BPM
-                </label>
-                <input
-                  id="ed-bpm"
-                  type="number"
-                  value={editBpm}
-                  onChange={(e) => setEditBpm(e.target.value)}
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm font-mono-tabular"
                 />
               </div>
               <div className="space-y-1">

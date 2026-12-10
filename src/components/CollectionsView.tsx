@@ -446,7 +446,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
       )}
 
       {/* Taste Summary Strip */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <button
           type="button"
           onClick={() => onSelectFavoritesView(true)}
@@ -461,12 +461,6 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
           <p className="text-xs text-[var(--md-on-surface-variant)]">Private Playlists</p>
           <p className="font-display font-mono-tabular text-2xl font-bold text-[var(--md-on-surface)] mt-1">
             {collections.length}
-          </p>
-        </div>
-        <div className="p-4 rounded-lg bg-[var(--md-surface-container-low)]">
-          <p className="text-xs text-[var(--md-on-surface-variant)]">Durchschnittstempo</p>
-          <p className="font-display font-mono-tabular text-2xl font-bold text-[var(--md-on-surface)] mt-1">
-            {tasteProfile.averageBpm > 0 ? `${tasteProfile.averageBpm} BPM` : '—'}
           </p>
         </div>
         <div className="p-4 rounded-lg bg-[var(--md-surface-container-low)]">

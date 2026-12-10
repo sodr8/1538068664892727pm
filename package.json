@@ -6,9 +6,10 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "tsx server.ts",
-    "start:prod": "NODE_ENV=production node dist/server.mjs",
+    "start:prod": "NODE_ENV=production node dist/launcher.mjs",
     "build": "vite build",
-    "build:server": "esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.mjs",
+    "build:server": "esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.mjs && esbuild src/server/launcher.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/launcher.mjs",
+    "build:update-bundle": "tsx src/server/buildUpdateBundle.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",

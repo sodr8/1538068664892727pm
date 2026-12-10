@@ -433,7 +433,6 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
               </h1>
               <span className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)]">
                 Klangprofil: {topGenreSummary}
-                {tasteProfile.averageBpm > 0 ? ` · Ø ${tasteProfile.averageBpm} BPM` : ''}
               </span>
             </div>
           )}

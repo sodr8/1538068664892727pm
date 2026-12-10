@@ -15,6 +15,8 @@ services:
       ADMIN_USER: ${ADMIN_USER:-admin}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@pizzaschleppa.local}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      UPDATE_GITHUB_REPO: ${UPDATE_GITHUB_REPO:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
     ports:
       # Bind to localhost so only the reverse proxy (Caddy/Nginx/Traefik) exposes TLS externally.
       - "127.0.0.1:3000:3000"

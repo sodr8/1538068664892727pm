@@ -18,6 +18,7 @@ import {
   deriveFallbackTagsFromFilename,
   detectAudioFormat,
   parseAudioFileBytes,
+  type ParsedAudioCover,
   type ParsedAudioTags,
 } from './src/utils/audioMetadata';
 import { normalizeLyricsText } from './src/utils/lyrics';
@@ -42,26 +43,33 @@ import {
   verifySessionToken,
   type StoredUser,
 } from './src/server/auth';
+import {
+  applyUpdateBundleBytes,
+  compareSemver,
+  downloadGithubBinaryAsset,
+  fetchGithubReleases,
+  finalizePendingUpdateState,
+  normalizeGithubRepo,
+  readUpdateState,
+  resolveRuntimeBuildInfo,
+  RESTART_EXIT_CODE,
+  rollbackDistBackup,
+  writeUpdateState,
+} from './src/server/selfUpdate';
 
+const APP_DIR = path.resolve(process.env.PIZZASCHLEPPA_APP_DIR || process.cwd());
 const PORT = Number.parseInt(process.env.PORT || '3000', 10) || 3000;
-const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
+const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(APP_DIR, 'data'));
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const DB_PATH = path.join(DATA_DIR, 'db.json');
 
-function resolveAppVersion(): string {
-  if (process.env.APP_VERSION?.trim()) return process.env.APP_VERSION.trim();
-  try {
-    const pkgRaw = fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf-8');
-    const pkg = JSON.parse(pkgRaw) as { version?: string };
-    if (pkg.version?.trim()) return pkg.version.trim();
-  } catch {
-    // Ignore missing package.json
-  }
-  return '0.0.0';
-}
+const RUNTIME_BUILD = resolveRuntimeBuildInfo(APP_DIR);
+const APP_VERSION = RUNTIME_BUILD.version;
+const GIT_SHA = RUNTIME_BUILD.commit;
+const ENV_GITHUB_REPO = normalizeGithubRepo(process.env.UPDATE_GITHUB_REPO);
+const DEFAULT_GITHUB_REPO = normalizeGithubRepo(process.env.UPDATE_GITHUB_REPO_DEFAULT);
 
-const APP_VERSION = resolveAppVersion();
-const GIT_SHA = process.env.GIT_SHA?.trim() || 'local';
+finalizePendingUpdateState(DATA_DIR, APP_VERSION);
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
@@ -70,25 +78,63 @@ for (const spec of SEED_AUDIO_SPECS) {
   ensureSynthesizedTrack(UPLOADS_DIR, spec);
 }
 
+function readAudioBytesForParsing(filePath: string, totalSize: number): Buffer {
+  if (totalSize <= 48 * 1024 * 1024) {
+    return fs.readFileSync(filePath);
+  }
+  const readBytes = Math.min(totalSize, 16 * 1024 * 1024);
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const head = Buffer.alloc(readBytes);
+    const bytesRead = fs.readSync(fd, head, 0, head.length, 0);
+    return head.subarray(0, bytesRead);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function saveExtractedCover(songId: string, cover: ParsedAudioCover): string | undefined {
+  const ext =
+    cover.mimeType === 'image/png'
+      ? '.png'
+      : cover.mimeType === 'image/webp'
+        ? '.webp'
+        : cover.mimeType === 'image/gif'
+          ? '.gif'
+          : '.jpg';
+  const safeId = songId.replace(/[^a-zA-Z0-9_-]/g, '') || `${Date.now()}`;
+  const filename = `cover-${safeId}${ext}`;
+  const resolvedBase = path.resolve(UPLOADS_DIR);
+  const resolvedTarget = path.resolve(resolvedBase, filename);
+  if (!resolvedTarget.startsWith(resolvedBase + path.sep)) return undefined;
+  fs.writeFileSync(resolvedTarget, cover.data);
+  return `/media/${filename}`;
+}
+
 function enrichSongFormatMetadata(song: Song): void {
+  if ('bpm' in song) {
+    delete (song as unknown as Record<string, unknown>).bpm;
+  }
   if (!song.audioFormat) {
     song.audioFormat = detectAudioFormat(song.audioUrl);
   }
-  if (song.audioUrl.startsWith('/media/') && (!song.sampleRateHz || !song.bitDepth)) {
+  if (song.audioUrl.startsWith('/media/') && (!song.sampleRateHz || !song.bitDepth || !song.coverUrl || !song.lyrics)) {
     const filePath = path.join(UPLOADS_DIR, path.basename(song.audioUrl));
     if (fs.existsSync(filePath)) {
       try {
         const stat = fs.statSync(filePath);
-        const readBytes = Math.min(stat.size, 4 * 1024 * 1024);
-        const fd = fs.openSync(filePath, 'r');
-        const head = Buffer.alloc(readBytes);
-        const bytesRead = fs.readSync(fd, head, 0, head.length, 0);
-        fs.closeSync(fd);
-        const parsed = parseAudioFileBytes(head.subarray(0, bytesRead), song.audioUrl, undefined, stat.size);
+        const bytes = readAudioBytesForParsing(filePath, stat.size);
+        const parsed = parseAudioFileBytes(bytes, song.audioUrl, undefined, stat.size);
         song.audioFormat = parsed.format;
         if (parsed.sampleRateHz && !song.sampleRateHz) song.sampleRateHz = parsed.sampleRateHz;
         if (parsed.bitDepth && !song.bitDepth) song.bitDepth = parsed.bitDepth;
         if (parsed.durationSec && song.durationSec <= 0) song.durationSec = parsed.durationSec;
+        if (!song.lyrics && parsed.tags.lyrics) {
+          song.lyrics = normalizeLyricsText(parsed.tags.lyrics).trim();
+        }
+        if (!song.coverUrl && parsed.cover) {
+          song.coverUrl = saveExtractedCover(song.id, parsed.cover);
+        }
       } catch {
         // Ignore read error for non-standard files
       }
@@ -268,7 +314,6 @@ function buildBootstrapPayload(userId?: string | null): BootstrapPayload {
       tasteProfile: {
         topGenres: [],
         topMoods: [],
-        averageBpm: 0,
         favoriteCount: 0,
         totalPlays: 0,
       },
@@ -466,7 +511,7 @@ async function startServer() {
           res.setHeader('Content-Type', 'audio/wav');
         } else if (lower.endsWith('.mp3')) {
           res.setHeader('Content-Type', 'audio/mpeg');
-        } else if (lower.endsWith('.ogg')) {
+        } else if (lower.endsWith('.ogg') || lower.endsWith('.opus')) {
           res.setHeader('Content-Type', 'audio/ogg');
         } else if (lower.endsWith('.m4a')) {
           res.setHeader('Content-Type', 'audio/mp4');
@@ -760,7 +805,6 @@ async function startServer() {
         trackNumber,
         genre,
         moods,
-        bpm,
         musicalKey,
         durationSec,
         lyrics,
@@ -792,6 +836,7 @@ async function startServer() {
       let sampleRateHz: number | undefined;
       let bitDepth: number | undefined;
       let extractedTags: ParsedAudioTags = {};
+      let extractedCover: ParsedAudioCover | undefined;
       let parsedDuration = Math.max(0, Number.parseInt(durationSec || '0', 10) || 0);
 
       if (audioFile) {
@@ -800,13 +845,9 @@ async function startServer() {
         try {
           const uploadedPath = path.join(UPLOADS_DIR, audioFile.filename);
           const stat = fs.statSync(uploadedPath);
-          const readLen = Math.min(stat.size, 4 * 1024 * 1024);
-          const fd = fs.openSync(uploadedPath, 'r');
-          const head = Buffer.alloc(readLen);
-          const bytesRead = fs.readSync(fd, head, 0, head.length, 0);
-          fs.closeSync(fd);
+          const fileBytes = readAudioBytesForParsing(uploadedPath, stat.size);
           const parsedMeta = parseAudioFileBytes(
-            head.subarray(0, bytesRead),
+            fileBytes,
             audioFile.originalname,
             audioFile.mimetype,
             stat.size
@@ -815,6 +856,7 @@ async function startServer() {
           sampleRateHz = parsedMeta.sampleRateHz;
           bitDepth = parsedMeta.bitDepth;
           extractedTags = parsedMeta.tags;
+          extractedCover = parsedMeta.cover;
           if (parsedMeta.durationSec && parsedMeta.durationSec > 0) {
             parsedDuration = parsedMeta.durationSec;
           }
@@ -831,13 +873,6 @@ async function startServer() {
       const finalArtist = artist?.trim() || extractedTags.artist || filenameFallback.artist;
       const finalGenre = genre?.trim() || extractedTags.genre || 'Offen';
 
-      const manualBpmRaw = bpm?.trim();
-      const manualBpm = manualBpmRaw ? Number.parseInt(manualBpmRaw, 10) : NaN;
-      const finalBpm =
-        Number.isFinite(manualBpm) && manualBpm > 0
-          ? Math.max(30, Math.min(260, manualBpm))
-          : extractedTags.bpm ?? 0;
-
       const finalMusicalKey = musicalKey?.trim() || extractedTags.musicalKey || '';
       const finalLyrics =
         lrcFileText ||
@@ -850,7 +885,14 @@ async function startServer() {
         .filter(Boolean)
         .slice(0, 5);
 
-      const coverUrl = coverFile ? `/media/${coverFile.filename}` : undefined;
+      let coverUrl = coverFile ? `/media/${coverFile.filename}` : undefined;
+      if (!coverUrl && extractedCover) {
+        try {
+          coverUrl = saveExtractedCover(songId, extractedCover);
+        } catch {
+          // Ignore write errors for cover extraction
+        }
+      }
 
       // Resolve target album (explicit albumId, matched/auto-created album from tag or manual albumTitle, or standalone Single)
       let targetAlbum: Album | null = null;
@@ -876,6 +918,8 @@ async function startServer() {
               trackOrder: [],
             };
             db.albums.unshift(targetAlbum);
+          } else if (coverUrl && !targetAlbum.coverUrl) {
+            targetAlbum.coverUrl = coverUrl;
           }
         }
       }
@@ -891,7 +935,7 @@ async function startServer() {
             : 'indie';
         audioUrl = ensureSynthesizedTrack(UPLOADS_DIR, {
           filename: `upload-${songId}.wav`,
-          bpm: finalBpm > 0 ? finalBpm : 108,
+          tempo: 108,
           baseFreq: 146.83,
           chordIntervals: [1, 1.25, 1.5, 1.875],
           style: validStyle,
@@ -917,7 +961,6 @@ async function startServer() {
         trackNumber: finalTrackNumber,
         genre: finalGenre,
         moods: parsedMoods,
-        bpm: finalBpm,
         musicalKey: finalMusicalKey,
         durationSec: parsedDuration,
         audioUrl,
@@ -955,7 +998,7 @@ async function startServer() {
       res.status(404).json({ error: 'Titel nicht gefunden.' });
       return;
     }
-    const { title, artist, albumId, genre, moods, bpm, musicalKey, lyrics, explicit, trackNumber } = req.body as Partial<Song>;
+    const { title, artist, albumId, genre, moods, musicalKey, lyrics, explicit, trackNumber } = req.body as Partial<Song>;
 
     if (typeof title === 'string' && title.trim()) song.title = title.trim();
     if (typeof artist === 'string' && artist.trim()) song.artist = artist.trim();
@@ -963,9 +1006,6 @@ async function startServer() {
     if (typeof musicalKey === 'string') song.musicalKey = musicalKey.trim();
     if (typeof lyrics === 'string') song.lyrics = normalizeLyricsText(lyrics);
     if (typeof explicit === 'boolean') song.explicit = explicit;
-    if (typeof bpm === 'number' && Number.isFinite(bpm)) {
-      song.bpm = bpm <= 0 ? 0 : Math.max(30, Math.min(260, Math.round(bpm)));
-    }
     if (typeof trackNumber === 'number' && Number.isFinite(trackNumber)) {
       song.trackNumber = Math.max(1, Math.round(trackNumber));
     }
@@ -1296,6 +1336,284 @@ async function startServer() {
     res.json(buildBootstrapPayload(req.authUser!.id));
   });
 
+  // --- SYSTEM STATUS & IN-CONTAINER SELF-UPDATE ROUTES (ADMIN ONLY) ---
+  const resolveConfiguredGithubRepo = (): string => {
+    if (ENV_GITHUB_REPO) return ENV_GITHUB_REPO;
+    const stored = normalizeGithubRepo(db.systemSettings?.githubRepo);
+    if (stored) return stored;
+    return DEFAULT_GITHUB_REPO || '';
+  };
+
+  const buildSystemStatusPayload = () => {
+    const backupAvailable = fs.existsSync(path.join(APP_DIR, 'dist.backup', 'server.mjs'));
+    return {
+      version: APP_VERSION,
+      commit: GIT_SHA,
+      isHotUpdated: RUNTIME_BUILD.isHotUpdated,
+      installedAt: RUNTIME_BUILD.installedAt,
+      updateSource: RUNTIME_BUILD.updateSource,
+      uptimeSec: Math.round(process.uptime()),
+      nodeVersion: process.version,
+      managedRestart: process.env.PIZZASCHLEPPA_MANAGED === '1',
+      backupAvailable,
+      githubRepo: resolveConfiguredGithubRepo(),
+      githubRepoLocked: Boolean(ENV_GITHUB_REPO),
+      hasGithubToken: Boolean(process.env.GITHUB_TOKEN?.trim()),
+      updateState: readUpdateState(DATA_DIR),
+    };
+  };
+
+  const updateBundleUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 30 * 1024 * 1024 },
+  });
+
+  let activeServerInstance: import('node:http').Server | null = null;
+  const triggerProcessRestart = (): boolean => {
+    const managed = process.env.PIZZASCHLEPPA_MANAGED === '1';
+    const canExitProd = process.env.NODE_ENV === 'production' || process.env.ALLOW_UNMANAGED_EXIT === '1';
+    if (!managed && !canExitProd) {
+      return false;
+    }
+    const exitCode = managed ? RESTART_EXIT_CODE : 0;
+    setTimeout(() => {
+      console.log(`Triggering service restart (exit code ${exitCode})...`);
+      if (activeServerInstance) {
+        activeServerInstance.close(() => {
+          process.exit(exitCode);
+        });
+        activeServerInstance.closeAllConnections?.();
+        setTimeout(() => process.exit(exitCode), 2000).unref();
+      } else {
+        process.exit(exitCode);
+      }
+    }, 350).unref();
+    return true;
+  };
+
+  app.get('/api/system/status', requireAuth, requireAdmin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(buildSystemStatusPayload());
+  });
+
+  app.patch('/api/system/settings', requireAuth, requireAdmin, (req, res) => {
+    if (ENV_GITHUB_REPO) {
+      res.status(409).json({
+        error: 'UPDATE_GITHUB_REPO ist über Umgebungsvariablen fest konfiguriert und kann hier nicht überschrieben werden.',
+      });
+      return;
+    }
+    const { githubRepo } = req.body as { githubRepo?: string };
+    const raw = typeof githubRepo === 'string' ? githubRepo.trim() : '';
+    if (!raw) {
+      db.systemSettings = { ...(db.systemSettings ?? {}), githubRepo: undefined };
+      saveDatabase(db);
+      res.json(buildSystemStatusPayload());
+      return;
+    }
+    const normalized = normalizeGithubRepo(raw);
+    if (!normalized) {
+      res.status(400).json({
+        error: 'Bitte ein gültiges GitHub-Repository im Format „besitzer/repository“ angeben.',
+      });
+      return;
+    }
+    db.systemSettings = { ...(db.systemSettings ?? {}), githubRepo: normalized };
+    saveDatabase(db);
+    res.json(buildSystemStatusPayload());
+  });
+
+  app.get('/api/system/updates/check', requireAuth, requireAdmin, async (_req, res) => {
+    const repo = resolveConfiguredGithubRepo();
+    if (!repo) {
+      res.status(400).json({
+        error: 'Kein GitHub-Repository hinterlegt. Bitte oben „besitzer/repository“ eintragen oder ein Update-Paket manuell hochladen.',
+      });
+      return;
+    }
+
+    try {
+      const ghToken = process.env.GITHUB_TOKEN?.trim() || undefined;
+      const rawReleases = await fetchGithubReleases(repo, ghToken);
+      const now = new Date().toISOString();
+      const prevState = readUpdateState(DATA_DIR);
+      writeUpdateState(DATA_DIR, { ...prevState, lastCheckedAt: now });
+
+      const mapped = rawReleases.map((rel) => {
+        const cmp = compareSemver(rel.version, APP_VERSION);
+        return {
+          tagName: rel.tagName,
+          version: rel.version,
+          name: rel.name,
+          publishedAt: rel.publishedAt,
+          prerelease: rel.prerelease,
+          body: rel.body,
+          htmlUrl: rel.htmlUrl,
+          hasBundleAsset: Boolean(rel.bundleAsset),
+          bundleName: rel.bundleAsset?.name,
+          bundleSizeBytes: rel.bundleAsset?.size,
+          hasChecksumAsset: Boolean(rel.checksumAsset),
+          isNewer: cmp > 0,
+          isCurrent: rel.version === APP_VERSION || rel.tagName === `v${APP_VERSION}`,
+        };
+      });
+
+      const latestInstallable =
+        mapped.find((r) => !r.prerelease && r.hasBundleAsset && r.isNewer) ??
+        mapped.find((r) => r.hasBundleAsset && r.isNewer) ??
+        null;
+
+      res.json({
+        repo,
+        currentVersion: APP_VERSION,
+        hasUpdate: Boolean(latestInstallable),
+        latestInstallable,
+        releases: mapped,
+        checkedAt: now,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'GitHub Releases konnten nicht abgerufen werden.',
+      });
+    }
+  });
+
+  app.post('/api/system/updates/install-release', requireAuth, requireAdmin, async (req, res) => {
+    const repo = resolveConfiguredGithubRepo();
+    if (!repo) {
+      res.status(400).json({ error: 'Kein GitHub-Repository konfiguriert.' });
+      return;
+    }
+
+    const { tagName } = req.body as { tagName?: string };
+    const cleanTag = typeof tagName === 'string' ? tagName.trim() : '';
+    if (!cleanTag || cleanTag.length > 100) {
+      res.status(400).json({ error: 'Bitte ein gültiges Release-Tag auswählen.' });
+      return;
+    }
+
+    try {
+      const ghToken = process.env.GITHUB_TOKEN?.trim() || undefined;
+      const releases = await fetchGithubReleases(repo, ghToken);
+      const chosen = releases.find((r) => r.tagName === cleanTag);
+      if (!chosen) {
+        res.status(404).json({ error: `Release „${cleanTag}“ wurde im Repository nicht gefunden.` });
+        return;
+      }
+      if (!chosen.bundleAsset) {
+        res.status(400).json({
+          error: `Release „${cleanTag}“ enthält kein direkt installierbares Update-Paket (.tar.gz).`,
+        });
+        return;
+      }
+
+      const bundleBytes = await downloadGithubBinaryAsset(chosen.bundleAsset.downloadUrl, ghToken);
+      let expectedSha256: string | undefined;
+      if (chosen.checksumAsset) {
+        const sumBuf = await downloadGithubBinaryAsset(chosen.checksumAsset.downloadUrl, ghToken, 4096);
+        expectedSha256 = sumBuf.toString('utf-8').trim();
+      }
+
+      const applied = applyUpdateBundleBytes(bundleBytes, {
+        appDir: APP_DIR,
+        dataDir: DATA_DIR,
+        currentVersion: APP_VERSION,
+        sourceLabel: `GitHub ${repo}@${chosen.tagName}`,
+        expectedSha256,
+      });
+
+      const restarting = triggerProcessRestart();
+      res.status(202).json({
+        ok: true,
+        targetVersion: applied.manifest.version,
+        restarting,
+        managedRestart: process.env.PIZZASCHLEPPA_MANAGED === '1',
+        backupAvailable: applied.backupAvailable,
+        message: restarting
+          ? `Update auf Version ${applied.manifest.version} installiert. Dienst startet jetzt neu...`
+          : `Update auf Version ${applied.manifest.version} vorbereitet. Bitte Serverprozess neu starten.`,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Installation des Releases fehlgeschlagen.',
+      });
+    }
+  });
+
+  app.post(
+    '/api/system/updates/upload',
+    requireAuth,
+    requireAdmin,
+    updateBundleUpload.single('updateFile'),
+    (req, res) => {
+      const file = req.file;
+      if (!file || !file.buffer || file.buffer.length === 0) {
+        res.status(400).json({ error: 'Bitte ein gültiges Update-Paket (.tar.gz) auswählen.' });
+        return;
+      }
+
+      try {
+        const applied = applyUpdateBundleBytes(file.buffer, {
+          appDir: APP_DIR,
+          dataDir: DATA_DIR,
+          currentVersion: APP_VERSION,
+          sourceLabel: `Manueller Upload (${path.basename(file.originalname || 'update.tar.gz')})`,
+        });
+
+        const restarting = triggerProcessRestart();
+        res.status(202).json({
+          ok: true,
+          targetVersion: applied.manifest.version,
+          restarting,
+          managedRestart: process.env.PIZZASCHLEPPA_MANAGED === '1',
+          backupAvailable: applied.backupAvailable,
+          message: restarting
+            ? `Update-Paket (${applied.manifest.version}) installiert. Dienst startet jetzt neu...`
+            : `Update-Paket (${applied.manifest.version}) entpackt. Bitte Serverprozess neu starten.`,
+        });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Update-Paket konnte nicht installiert werden.',
+        });
+      }
+    }
+  );
+
+  app.post('/api/system/updates/rollback', requireAuth, requireAdmin, (_req, res) => {
+    try {
+      const restored = rollbackDistBackup(APP_DIR, DATA_DIR);
+      const restarting = triggerProcessRestart();
+      res.status(202).json({
+        ok: true,
+        targetVersion: restored.version,
+        restarting,
+        managedRestart: process.env.PIZZASCHLEPPA_MANAGED === '1',
+        backupAvailable: true,
+        message: restarting
+          ? `Rollback auf Version ${restored.version} durchgeführt. Dienst startet jetzt neu...`
+          : `Rollback auf Version ${restored.version} wiederhergestellt.`,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Rollback fehlgeschlagen.',
+      });
+    }
+  });
+
+  app.post('/api/system/restart', requireAuth, requireAdmin, (_req, res) => {
+    const restarting = triggerProcessRestart();
+    res.status(202).json({
+      ok: true,
+      targetVersion: APP_VERSION,
+      restarting,
+      managedRestart: process.env.PIZZASCHLEPPA_MANAGED === '1',
+      backupAvailable: fs.existsSync(path.join(APP_DIR, 'dist.backup', 'server.mjs')),
+      message: restarting
+        ? 'Dienst wird neu gestartet...'
+        : 'Neustart im Entwicklungsmodus wird extern verwaltet.',
+    });
+  });
+
   app.use(
     (
       err: Error,
@@ -1355,6 +1673,7 @@ async function startServer() {
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`pizzaschleppa Music server listening on http://0.0.0.0:${PORT}`);
   });
+  activeServerInstance = server;
 
   const shutdown = (signal: string) => {
     console.log(`Received ${signal}, shutting down gracefully...`);

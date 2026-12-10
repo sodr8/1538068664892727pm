@@ -151,7 +151,6 @@ export const NowPlayingSheet: React.FC<NowPlayingSheetProps> = ({
                 <p className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)] mt-2">
                   {[
                     song.genre && song.genre !== 'Offen' ? song.genre : '',
-                    song.bpm > 0 ? `${song.bpm} BPM` : '',
                     song.musicalKey && song.musicalKey !== '—' ? song.musicalKey : '',
                     formatAudioSpec(song, true),
                   ]

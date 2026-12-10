@@ -8,6 +8,9 @@ export interface DatabaseState {
   songs: Song[];
   collections: Collection[];
   songRequests: SongRequest[];
+  systemSettings?: {
+    githubRepo?: string;
+  };
 }
 
 // No demo audio tracks shipped by default; library starts completely clean

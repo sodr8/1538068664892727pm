@@ -4,7 +4,7 @@ import type { ParsedAudioTags } from '../utils/audioMetadata';
 
 export interface SynthTrackSpec {
   filename: string;
-  bpm: number;
+  tempo: number;
   baseFreq: number;
   chordIntervals: number[];
   style: 'ambient' | 'electronic' | 'acoustic' | 'indie';
@@ -120,9 +120,6 @@ function buildVorbisCommentPayload(tags?: ParsedAudioTags): Uint8Array | null {
   if (tags.artist) entries.push(`ARTIST=${tags.artist}`);
   if (tags.album) entries.push(`ALBUM=${tags.album}`);
   if (tags.genre) entries.push(`GENRE=${tags.genre}`);
-  if (typeof tags.bpm === 'number' && Number.isFinite(tags.bpm)) {
-    entries.push(`BPM=${Math.round(tags.bpm)}`);
-  }
   if (tags.musicalKey) entries.push(`INITIALKEY=${tags.musicalKey}`);
   if (typeof tags.trackNumber === 'number' && Number.isFinite(tags.trackNumber)) {
     entries.push(`TRACKNUMBER=${Math.round(tags.trackNumber)}`);
@@ -313,7 +310,7 @@ export function ensureSynthesizedTrack(uploadsDir: string, spec: SynthTrackSpec)
   const totalSamples = sampleRate * durationSec;
   const samples = new Float32Array(totalSamples);
 
-  const beatDuration = 60 / spec.bpm;
+  const beatDuration = 60 / spec.tempo;
   const chordRoots = [1, 1.12246, 0.8909, 1.25992]; // subtle 4-bar harmonic progression
 
   for (let i = 0; i < totalSamples; i++) {

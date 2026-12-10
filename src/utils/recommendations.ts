@@ -8,8 +8,6 @@ export function computeTasteProfile(
   const songById = new Map(songs.map((s) => [s.id, s]));
   const genreWeights = new Map<string, number>();
   const moodWeights = new Map<string, number>();
-  let bpmWeightedSum = 0;
-  let bpmTotalWeight = 0;
 
   const addSignal = (song: Song, weight: number) => {
     const genreLabel = song.genre?.trim();
@@ -18,10 +16,6 @@ export function computeTasteProfile(
     }
     for (const mood of song.moods) {
       moodWeights.set(mood, (moodWeights.get(mood) ?? 0) + weight);
-    }
-    if (song.bpm > 0) {
-      bpmWeightedSum += song.bpm * weight;
-      bpmTotalWeight += weight;
     }
   };
 
@@ -63,12 +57,9 @@ export function computeTasteProfile(
     .sort((a, b) => b.weight - a.weight)
     .slice(0, 5);
 
-  const averageBpm = bpmTotalWeight > 0 ? Math.round(bpmWeightedSum / bpmTotalWeight) : 0;
-
   return {
     topGenres,
     topMoods,
-    averageBpm,
     favoriteCount: user.favoriteSongIds.length,
     totalPlays,
   };
@@ -95,13 +86,6 @@ export function scoreSongForUser(
 
   if (favoriteArtists.has(song.artist)) {
     score += 10;
-  }
-
-  // BPM proximity bonus when both song and profile carry BPM data
-  if (song.bpm > 0 && profile.averageBpm > 0) {
-    const bpmDiff = Math.abs(song.bpm - profile.averageBpm);
-    if (bpmDiff <= 12) score += 8;
-    else if (bpmDiff <= 25) score += 4;
   }
 
   // Slight boost if already favorited, but keep room for discovery
@@ -152,7 +136,12 @@ export function generatePersonalizedPlaylists(
         return alb.coverUrl;
       }
     }
-    return songList[0]?.coverUrl || albumById.get(songList[0]?.albumId ?? '')?.coverUrl || albums[fallbackIdx % Math.max(1, albums.length)]?.coverUrl || '';
+    return (
+      songList[0]?.coverUrl ||
+      albumById.get(songList[0]?.albumId ?? '')?.coverUrl ||
+      albums[fallbackIdx % Math.max(1, albums.length)]?.coverUrl ||
+      ''
+    );
   };
 
   const topGenreNames = profile.topGenres.slice(0, 2).map((g) => g.genre);
@@ -165,26 +154,26 @@ export function generatePersonalizedPlaylists(
       ? Math.round(dailySongs.reduce((acc, item) => acc + item.score, 0) / dailySongs.length)
       : 88;
 
-  // 2. Fokus & Spätabend (Calm / Ambient / Lower BPM <= 114)
+  // 2. Fokus & Spätabend (Calm / Ambient / Acoustic genres or calm moods)
   const focusPool = scoredSongs
     .filter(
       (item) =>
-        (item.song.bpm > 0 && item.song.bpm <= 114) ||
-        item.song.moods.some((m) => ['Ruhig', 'Fokus', 'Atmosphärisch', 'Warm', 'Melancholisch'].includes(m))
+        ['ambient', 'neo-klassik', 'acoustic', 'klassik', 'lo-fi'].some((g) =>
+          item.song.genre.toLowerCase().includes(g)
+        ) ||
+        item.song.moods.some((m) =>
+          ['Ruhig', 'Fokus', 'Atmosphärisch', 'Warm', 'Melancholisch'].includes(m)
+        )
     )
     .slice(0, 5);
-  const focusSongs = focusPool.length >= 2 ? focusPool : scoredSongs.slice(0, Math.min(4, scoredSongs.length));
-  const focusBpmSongs = focusSongs.filter((item) => item.song.bpm > 0);
-  const focusAvgBpm =
-    focusBpmSongs.length > 0
-      ? Math.round(focusBpmSongs.reduce((a, b) => a + b.song.bpm, 0) / focusBpmSongs.length)
-      : 0;
+  const focusSongs =
+    focusPool.length >= 2 ? focusPool : scoredSongs.slice(0, Math.min(4, scoredSongs.length));
   const focusScore =
     focusSongs.length > 0
       ? Math.round(focusSongs.reduce((acc, item) => acc + item.score, 0) / focusSongs.length)
       : 84;
 
-  // 3. Entdeckungsreise (Prioritize songs NOT yet in favorites, matching taste genres/moods)
+  // 3. Entdeckungsreise (Prioritize songs NOT yet in favorites)
   const unplayedOrNonFav = scoredSongs.filter((item) => !user.favoriteSongIds.includes(item.song.id));
   const discoverySongs = (unplayedOrNonFav.length >= 2 ? unplayedOrNonFav : scoredSongs).slice(0, 5);
   const discoveryScore =
@@ -192,15 +181,20 @@ export function generatePersonalizedPlaylists(
       ? Math.round(discoverySongs.reduce((acc, item) => acc + item.score, 0) / discoverySongs.length)
       : 81;
 
-  // 4. Puls & Bewegung (Higher BPM >= 108 or energetic moods)
+  // 4. Puls & Bewegung (Electronic / Rock / Energetic genres or moods)
   const pulsePool = scoredSongs
     .filter(
       (item) =>
-        item.song.bpm >= 108 ||
-        item.song.moods.some((m) => ['Energetisch', 'Treibend', 'Nachtaktiv', 'Groove'].includes(m))
+        ['electronic', 'dance', 'house', 'techno', 'rock', 'hip-hop', 'pop'].some((g) =>
+          item.song.genre.toLowerCase().includes(g)
+        ) ||
+        item.song.moods.some((m) =>
+          ['Energetisch', 'Treibend', 'Nachtaktiv', 'Groove'].includes(m)
+        )
     )
     .slice(0, 5);
-  const pulseSongs = pulsePool.length >= 2 ? pulsePool : scoredSongs.slice(-Math.min(4, scoredSongs.length));
+  const pulseSongs =
+    pulsePool.length >= 2 ? pulsePool : scoredSongs.slice(-Math.min(4, scoredSongs.length));
   const pulseScore =
     pulseSongs.length > 0
       ? Math.round(pulseSongs.reduce((acc, item) => acc + item.score, 0) / pulseSongs.length)
@@ -223,7 +217,7 @@ export function generatePersonalizedPlaylists(
     {
       id: `mix-focus-${user.id}`,
       title: 'Spätabend & Fokus',
-      subtitle: focusAvgBpm > 0 ? `Ruhige Texturen · Ø ${focusAvgBpm} BPM` : `Ruhige Texturen · ${focusSongs.length} Titel`,
+      subtitle: `Ruhige Texturen · ${focusSongs.length} Titel`,
       reason: 'Sanfte Übergänge und tiefe Klangräume für konzentriertes Arbeiten oder späte Stunden',
       matchScore: focusScore,
       dominantGenres: Array.from(new Set(focusSongs.map((i) => i.song.genre))).slice(0, 2),

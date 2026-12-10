@@ -40,7 +40,6 @@ export interface Song {
   trackNumber: number;
   genre: string;
   moods: string[];
-  bpm: number;
   musicalKey: string;
   durationSec: number;
   audioUrl: string;
@@ -96,7 +95,6 @@ export interface PersonalizedPlaylist {
 export interface TasteProfile {
   topGenres: { genre: string; weight: number }[];
   topMoods: { mood: string; weight: number }[];
-  averageBpm: number;
   favoriteCount: number;
   totalPlays: number;
 }
@@ -118,3 +116,75 @@ export interface AuthSessionResponse {
   token: string;
   bootstrap: BootstrapPayload;
 }
+
+export interface UpdateHistoryItem {
+  timestamp: string;
+  action: 'install' | 'rollback';
+  fromVersion: string;
+  toVersion: string;
+  source: string;
+  status: 'success' | 'rolled_back' | 'failed';
+  message?: string;
+}
+
+export interface SystemUpdateState {
+  status: 'idle' | 'restarting' | 'updated' | 'rolled_back' | 'failed';
+  lastCheckedAt?: string;
+  lastUpdatedAt?: string;
+  targetVersion?: string;
+  previousVersion?: string;
+  rolledBackFrom?: string;
+  errorMessage?: string;
+  history: UpdateHistoryItem[];
+}
+
+export interface SystemStatusResponse {
+  version: string;
+  commit: string;
+  isHotUpdated: boolean;
+  installedAt?: string;
+  updateSource?: string;
+  uptimeSec: number;
+  nodeVersion: string;
+  managedRestart: boolean;
+  backupAvailable: boolean;
+  githubRepo: string;
+  githubRepoLocked: boolean;
+  hasGithubToken: boolean;
+  updateState: SystemUpdateState;
+}
+
+export interface GithubReleaseEntry {
+  tagName: string;
+  version: string;
+  name: string;
+  publishedAt: string;
+  prerelease: boolean;
+  body: string;
+  htmlUrl: string;
+  hasBundleAsset: boolean;
+  bundleName?: string;
+  bundleSizeBytes?: number;
+  hasChecksumAsset: boolean;
+  isNewer: boolean;
+  isCurrent: boolean;
+}
+
+export interface SystemUpdateCheckResponse {
+  repo: string;
+  currentVersion: string;
+  hasUpdate: boolean;
+  latestInstallable: GithubReleaseEntry | null;
+  releases: GithubReleaseEntry[];
+  checkedAt: string;
+}
+
+export interface SystemUpdateApplyResponse {
+  ok: boolean;
+  targetVersion: string;
+  restarting: boolean;
+  managedRestart: boolean;
+  backupAvailable: boolean;
+  message: string;
+}
+

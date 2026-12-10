@@ -147,6 +147,7 @@ jobs:
             APP_VERSION=${{ steps.version.outputs.app_version }}
             GIT_SHA=${{ steps.version.outputs.short_sha }}
             BUILD_DATE=${{ steps.version.outputs.build_date }}
+            GITHUB_REPO=${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -216,7 +217,7 @@ jobs:
           echo "$ADMIN_BOOT" | grep -q '"name":"ci-admin"'
           echo "$ADMIN_BOOT" | grep -q '"role":"admin"'
 
-          # Generate tagged FLAC + .lrc and upload without manual title/artist/genre/bpm fields
+          # Generate tagged FLAC + .lrc and upload without manual metadata fields
           TMP_WORK="$(mktemp -d)"
           node --input-type=module - "$TMP_WORK/ci-smoke.flac" << 'EOF'
           import fs from 'node:fs';
@@ -228,7 +229,6 @@ jobs:
             artist: 'Studio CI',
             album: 'CI Album',
             genre: 'Electronic',
-            bpm: 120,
           });
           fs.writeFileSync(process.argv[2], flac);
           EOF
@@ -241,7 +241,7 @@ jobs:
             http://127.0.0.1:13000/api/songs/upload)
           rm -rf "$TMP_WORK"
 
-          AUDIO_URL=$(node -e "const d=JSON.parse(process.argv[1]); if(d.song.title!=='CI Rauchtest'||d.song.genre!=='Electronic'||d.song.bpm!==120||!d.song.lyrics.includes('Erste CI Zeile')) process.exit(1); console.log(d.song.audioUrl);" "$UPLOAD_JSON")
+          AUDIO_URL=$(node -e "const d=JSON.parse(process.argv[1]); if(d.song.title!=='CI Rauchtest'||d.song.genre!=='Electronic'||!d.song.lyrics.includes('Erste CI Zeile')) process.exit(1); console.log(d.song.audioUrl);" "$UPLOAD_JSON")
           UNAUTH_MEDIA_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
             "http://127.0.0.1:13000${AUDIO_URL}")
           test "$UNAUTH_MEDIA_STATUS" = "401"
@@ -251,6 +251,10 @@ jobs:
             "http://127.0.0.1:13000${AUDIO_URL}")
           echo "Uploaded FLAC range status: $STATUS"
           test "$STATUS" = "206"
+
+          SYS_STATUS=$(curl -fsS -H "Authorization: Bearer ${TOKEN}" http://127.0.0.1:13000/api/system/status)
+          echo "$SYS_STATUS" | grep -q '"managedRestart":true'
+          echo "$SYS_STATUS" | grep -q "\"githubRepo\":\"${{ github.repository }}\""
 
       - name: Log in to GitHub Container Registry (GHCR)
         if: github.event_name != 'pull_request'
@@ -274,6 +278,7 @@ jobs:
             APP_VERSION=${{ steps.version.outputs.app_version }}
             GIT_SHA=${{ steps.version.outputs.short_sha }}
             BUILD_DATE=${{ steps.version.outputs.build_date }}
+            GITHUB_REPO=${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -286,12 +291,26 @@ jobs:
           subject-digest: ${{ steps.build_push.outputs.digest }}
           push-to-registry: true
 
-      - name: Publish GitHub Release for version tags
+      - name: Setup Node.js for release update bundle
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Build and attach self-update bundle to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+          GIT_SHA: ${{ steps.version.outputs.short_sha }}
         run: |
           set -euo pipefail
+          if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+          npm run build
+          npm run build:server
+          BUNDLE_DIR="$(mktemp -d)"
+          UPDATE_OUT_DIR="$BUNDLE_DIR" npm run build:update-bundle
+
           TAG="${GITHUB_REF_NAME}"
           VERSION="${{ steps.version.outputs.app_version }}"
           IMAGE_REF="${{ env.REGISTRY }}/${{ steps.version.outputs.image_name }}:${VERSION}"
@@ -306,6 +325,9 @@ jobs:
           printf '%s\n' \
             "## pizzaschleppa Music ${TAG}" \
             "" \
+            "### In-Container Update (Admin-Bereich)" \
+            "Dieses Release enthält ein geprüftes Update-Paket (\`pizzaschleppa-update-v${VERSION}.tar.gz\` + \`.sha256\`) für das direkte Update im Admin-Studio ohne \`docker pull\`." \
+            "" \
             "### Container Image (linux/amd64)" \
             "- **Version**: \`${VERSION}\`" \
             "- **Image**: \`${IMAGE_REF}\`" \
@@ -317,7 +339,8 @@ jobs:
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --notes-file "$NOTES_FILE" $PRERELEASE_FLAG
+            gh release upload "$TAG" "$BUNDLE_DIR"/pizzaschleppa-update-* --clobber
           else
-            gh release create "$TAG" --generate-notes --notes-file "$NOTES_FILE" $PRERELEASE_FLAG
+            gh release create "$TAG" "$BUNDLE_DIR"/pizzaschleppa-update-* --generate-notes --notes-file "$NOTES_FILE" $PRERELEASE_FLAG
           fi
-          rm -f "$NOTES_FILE"
+          rm -rf "$NOTES_FILE" "$BUNDLE_DIR"

@@ -181,7 +181,6 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             <span className={audioFormat === 'FLAC' ? 'text-[var(--md-primary-text)]' : ''}>
               {audioFormat}
             </span>
-            {song.bpm > 0 && <span>{song.bpm} BPM</span>}
             <span>{song.playCount}×</span>
           </div>
         )}
