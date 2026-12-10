@@ -107,13 +107,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               )}
             </div>
             <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--md-on-surface)]">
-              {requiresAdminSetup ? 'Initialen Administrator einrichten' : 'Bei pizzaschleppa anmelden'}
+              {requiresAdminSetup ? 'Initialen Administrator einrichten' : 'Bei pizzaschleppa Music anmelden'}
             </h1>
-            <p className="text-xs sm:text-sm text-[var(--md-on-surface-variant)] leading-relaxed">
-              {requiresAdminSetup
-                ? 'Lege einmalig das Administrator-Konto fest. Es existiert keine öffentliche Benutzerregistrierung.'
-                : 'Privater Musikserver — bitte authentifizieren, um Bibliothek und Wiedergabe zu öffnen.'}
-            </p>
+            {requiresAdminSetup && (
+              <p className="text-xs sm:text-sm text-[var(--md-on-surface-variant)] leading-relaxed">
+                Lege einmalig das Administrator-Konto fest.
+              </p>
+            )}
           </div>
 
           {error && (
@@ -265,10 +265,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 <LogIn className="w-4 h-4" />
                 <span>{submitting ? 'Anmeldung läuft...' : 'Anmelden'}</span>
               </button>
-
-              <p className="text-center text-[11px] text-[var(--md-on-surface-variant)] pt-1">
-                Keine Selbstregistrierung. Weitere Konten vergibt ausschließlich der Administrator.
-              </p>
             </form>
           )}
         </div>

@@ -1,70 +1,167 @@
 import React, { useEffect, useState } from 'react';
-import { Check, KeyRound, LogIn, LogOut, Moon, ShieldCheck, Sun, User as UserIcon, X } from 'lucide-react';
-import type { User } from '../types';
+import {
+  Check,
+  KeyRound,
+  LogIn,
+  LogOut,
+  Moon,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sun,
+  User as UserIcon,
+  Volume2,
+  X,
+} from 'lucide-react';
+import type { User, UserSettings } from '../types';
 
 interface AccountModalProps {
   open: boolean;
   currentUser: User | null;
   requiresAdminSetup: boolean;
-  availableGenres: string[];
   darkMode: boolean;
-  onToggleDarkMode: () => void;
+  onToggleDarkMode: (nextDark: boolean) => void;
   onClose: () => void;
   onLogin: (identifier: string, password: string) => Promise<void>;
   onSetupAdmin: (username: string, email: string, password: string) => Promise<void>;
   onLogout: () => Promise<void>;
-  onSavePreferences: (preferredGenres: string[]) => Promise<void>;
+  onSaveAccountSettings: (payload: {
+    name?: string;
+    currentPassword?: string;
+    newPassword?: string;
+    settings?: Partial<UserSettings>;
+  }) => Promise<void>;
 }
+
+const DEFAULT_SETTINGS: UserSettings = {
+  theme: 'dark',
+  autoplay: true,
+  defaultVolume: 0.85,
+  defaultShuffle: false,
+  defaultRepeat: false,
+  compactMode: false,
+  showAudioSpecs: true,
+};
 
 export const AccountModal: React.FC<AccountModalProps> = ({
   open,
   currentUser,
   requiresAdminSetup,
-  availableGenres,
   darkMode,
   onToggleDarkMode,
   onClose,
   onLogin,
   onSetupAdmin,
   onLogout,
-  onSavePreferences,
+  onSaveAccountSettings,
 }) => {
-  const [selectedGenres, setSelectedGenres] = useState<string[]>(currentUser?.preferredGenres ?? []);
-  const [savingPrefs, setSavingPrefs] = useState(false);
+  const [section, setSection] = useState<'settings' | 'account'>('settings');
+  const [settingsDraft, setSettingsDraft] = useState<UserSettings>(DEFAULT_SETTINGS);
+  const [savingSettings, setSavingSettings] = useState(false);
 
-  // Login form state
+  // Account profile & password change state
+  const [nameDraft, setNameDraft] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [savingAccount, setSavingAccount] = useState(false);
+
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Fallback Auth Form state (when logged out)
   const [identifier, setIdentifier] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
-
-  // First-run Admin Setup state
   const [setupUsername, setSetupUsername] = useState('admin');
   const [setupEmail, setSetupEmail] = useState('admin@pizzaschleppa.local');
   const [setupPassword, setSetupPassword] = useState('');
   const [setupConfirm, setSetupConfirm] = useState('');
-
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
-    setSelectedGenres(currentUser?.preferredGenres ?? []);
+    if (!open) return;
+    setFeedback(null);
     setAuthError(null);
-  }, [currentUser, open]);
+    if (currentUser) {
+      const s = currentUser.settings ?? DEFAULT_SETTINGS;
+      setSettingsDraft({
+        theme: s.theme ?? (darkMode ? 'dark' : 'light'),
+        autoplay: s.autoplay ?? true,
+        defaultVolume: typeof s.defaultVolume === 'number' ? s.defaultVolume : 0.85,
+        defaultShuffle: s.defaultShuffle ?? false,
+        defaultRepeat: s.defaultRepeat ?? false,
+        compactMode: s.compactMode ?? false,
+        showAudioSpecs: s.showAudioSpecs ?? true,
+      });
+      setNameDraft(currentUser.name);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+    }
+  }, [currentUser, open, darkMode]);
 
   if (!open) return null;
 
-  const toggleGenre = (genre: string) => {
-    setSelectedGenres((prev) =>
-      prev.includes(genre) ? prev.filter((g) => g !== genre) : [...prev, genre]
-    );
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    setSavingSettings(true);
+    setFeedback(null);
+    try {
+      await onSaveAccountSettings({ settings: settingsDraft });
+      setFeedback({ type: 'ok', text: 'Einstellungen gespeichert.' });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Einstellungen konnten nicht gespeichert werden.',
+      });
+    } finally {
+      setSavingSettings(false);
+    }
   };
 
-  const handleSavePrefs = async () => {
-    setSavingPrefs(true);
+  const handleSaveProfileAndPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    setFeedback(null);
+
+    const trimmedName = nameDraft.trim();
+    if (trimmedName.length < 2) {
+      setFeedback({ type: 'err', text: 'Der Anzeigename muss mindestens 2 Zeichen lang sein.' });
+      return;
+    }
+
+    if (newPassword || currentPassword || confirmNewPassword) {
+      if (!currentPassword) {
+        setFeedback({ type: 'err', text: 'Bitte aktuelles Passwort eingeben.' });
+        return;
+      }
+      if (newPassword.length < 8) {
+        setFeedback({ type: 'err', text: 'Das neue Passwort muss mindestens 8 Zeichen lang sein.' });
+        return;
+      }
+      if (newPassword !== confirmNewPassword) {
+        setFeedback({ type: 'err', text: 'Die neuen Passwörter stimmen nicht überein.' });
+        return;
+      }
+    }
+
+    setSavingAccount(true);
     try {
-      await onSavePreferences(selectedGenres);
-      onClose();
+      await onSaveAccountSettings({
+        name: trimmedName !== currentUser.name ? trimmedName : undefined,
+        ...(newPassword ? { currentPassword, newPassword } : {}),
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setFeedback({ type: 'ok', text: 'Kontodaten aktualisiert.' });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Kontodaten konnten nicht aktualisiert werden.',
+      });
     } finally {
-      setSavingPrefs(false);
+      setSavingAccount(false);
     }
   };
 
@@ -119,7 +216,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     ? requiresAdminSetup
       ? 'Administrator-Konto einrichten'
       : 'Anmelden'
-    : 'Konto & Geschmacksprofil';
+    : 'Konto & Einstellungen';
 
   return (
     <div
@@ -128,7 +225,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       aria-modal="true"
       aria-labelledby="account-modal-title"
     >
-      <div className="w-full sm:max-w-lg glass-panel rounded-t-3xl sm:rounded-3xl p-6 space-y-6 shadow-2xl border border-[var(--md-outline)] max-h-[90vh] overflow-y-auto">
+      <div className="w-full sm:max-w-xl glass-panel rounded-t-3xl sm:rounded-3xl p-6 space-y-5 shadow-2xl border border-[var(--md-outline)] max-h-[90vh] overflow-y-auto spotify-scroll">
         <div className="w-10 h-1.5 bg-[var(--md-outline)] rounded-full mx-auto sm:hidden" />
 
         <div className="flex items-center justify-between gap-4">
@@ -138,26 +235,20 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Konto-Fenster schließen"
+            aria-label="Einstellungen schließen"
             className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)]"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* First-Run Admin Setup OR Standard Credential Login when logged out */}
         {!currentUser && requiresAdminSetup && (
           <form onSubmit={handleSetupSubmit} className="space-y-4">
-            <div className="p-3.5 rounded-2xl bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] text-xs leading-relaxed">
-              Es ist noch kein Administrator-Passwort über die Server-Umgebung (<code className="font-mono-tabular">ADMIN_PASSWORD</code>) hinterlegt. Richte jetzt das initiale Admin-Konto ein.
-            </div>
-
             {authError && (
               <p role="alert" className="px-3.5 py-2.5 rounded-xl bg-red-500/10 border border-red-500/25 text-xs text-red-600 dark:text-red-300">
                 {authError}
               </p>
             )}
-
             <div className="space-y-1">
               <label htmlFor="setup-admin-user" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
                 Admin-Benutzername *
@@ -173,7 +264,6 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
               />
             </div>
-
             <div className="space-y-1">
               <label htmlFor="setup-admin-email" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
                 E-Mail-Adresse (optional)
@@ -187,7 +277,6 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
               />
             </div>
-
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
                 <label htmlFor="setup-admin-password" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
@@ -220,7 +309,6 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 />
               </div>
             </div>
-
             <button
               type="submit"
               disabled={authSubmitting}
@@ -234,16 +322,11 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
         {!currentUser && !requiresAdminSetup && (
           <form onSubmit={handleLoginSubmit} className="space-y-4">
-            <p className="text-xs text-[var(--md-on-surface-variant)] leading-relaxed">
-              Melde dich mit deinem Benutzernamen oder deiner E-Mail-Adresse an, um Playlists, Favoriten, Song-Anfragen oder das Admin-Studio zu nutzen.
-            </p>
-
             {authError && (
               <p role="alert" className="px-3.5 py-2.5 rounded-xl bg-red-500/10 border border-red-500/25 text-xs text-red-600 dark:text-red-300">
                 {authError}
               </p>
             )}
-
             <div className="space-y-1">
               <label htmlFor="login-identifier" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
                 Benutzername oder E-Mail
@@ -259,7 +342,6 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
               />
             </div>
-
             <div className="space-y-1">
               <label htmlFor="login-password" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
                 Passwort
@@ -274,7 +356,6 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
               />
             </div>
-
             <button
               type="submit"
               disabled={authSubmitting}
@@ -286,9 +367,9 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           </form>
         )}
 
-        {/* Authenticated User Details & Preferences */}
         {currentUser && (
           <>
+            {/* User Header Card */}
             <div className="flex items-center justify-between gap-3 p-4 rounded-2xl bg-[var(--md-surface-container-low)]">
               <div className="flex items-center gap-3 min-w-0">
                 <span className="w-10 h-10 rounded-full bg-[var(--md-surface)] flex items-center justify-center shrink-0">
@@ -320,64 +401,285 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               </button>
             </div>
 
-            <div className="space-y-3">
-              <div>
-                <h3 className="text-sm font-semibold text-[var(--md-on-surface)]">
-                  Bevorzugte Genres ({currentUser.name})
-                </h3>
-                <p className="text-xs text-[var(--md-on-surface-variant)]">
-                  Wähle Richtungen für deine personalisierten Playlists.
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {availableGenres.map((genre) => {
-                  const active = selectedGenres.includes(genre);
-                  return (
-                    <button
-                      key={genre}
-                      type="button"
-                      onClick={() => toggleGenre(genre)}
-                      className={`inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-full text-xs font-medium transition-colors ${
-                        active
-                          ? 'bg-[var(--md-primary)] text-white'
-                          : 'bg-[var(--md-surface-container-low)] text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container)]'
-                      }`}
-                    >
-                      {active && <Check className="w-3.5 h-3.5" />}
-                      <span>{genre}</span>
-                    </button>
-                  );
-                })}
-              </div>
+            {/* Section Tabs */}
+            <div className="flex items-center gap-1.5 p-1 bg-[var(--md-surface-container-low)] rounded-full">
               <button
                 type="button"
-                disabled={savingPrefs}
-                onClick={handleSavePrefs}
-                className="min-h-[44px] px-5 rounded-full bg-[var(--md-on-surface)] text-[var(--md-surface)] text-xs font-medium hover:opacity-90 disabled:opacity-50"
+                onClick={() => {
+                  setSection('settings');
+                  setFeedback(null);
+                }}
+                className={`flex-1 inline-flex items-center justify-center gap-2 min-h-[38px] px-4 rounded-full text-xs font-medium transition-colors ${
+                  section === 'settings'
+                    ? 'bg-[var(--md-surface)] text-[var(--md-on-surface)] shadow-sm'
+                    : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
+                }`}
               >
-                {savingPrefs ? 'Speichert...' : 'Geschmacksprofil speichern'}
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Wiedergabe &amp; Darstellung</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSection('account');
+                  setFeedback(null);
+                }}
+                className={`flex-1 inline-flex items-center justify-center gap-2 min-h-[38px] px-4 rounded-full text-xs font-medium transition-colors ${
+                  section === 'account'
+                    ? 'bg-[var(--md-surface)] text-[var(--md-on-surface)] shadow-sm'
+                    : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>Konto &amp; Passwort</span>
               </button>
             </div>
+
+            {feedback && (
+              <div
+                role="status"
+                className={`px-3.5 py-2.5 rounded-xl text-xs border ${
+                  feedback.type === 'ok'
+                    ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-red-500/10 border-red-500/25 text-red-600 dark:text-red-300'
+                }`}
+              >
+                {feedback.text}
+              </div>
+            )}
+
+            {section === 'settings' ? (
+              <form onSubmit={handleSaveSettings} className="space-y-4">
+                {/* Theme Selector */}
+                <div className="p-4 rounded-2xl bg-[var(--md-surface-container-low)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-medium text-[var(--md-on-surface)]">Erscheinungsbild</p>
+                    <p className="text-xs text-[var(--md-on-surface-variant)]">
+                      Farbschema für deine Oberfläche festlegen.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 p-1 rounded-full bg-[var(--md-surface)] border border-[var(--md-outline)] self-start sm:self-auto">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettingsDraft((prev) => ({ ...prev, theme: 'dark' }));
+                        onToggleDarkMode(true);
+                      }}
+                      className={`inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-full text-xs font-medium transition-colors ${
+                        settingsDraft.theme === 'dark'
+                          ? 'bg-[var(--md-primary)] text-white'
+                          : 'text-[var(--md-on-surface-variant)]'
+                      }`}
+                    >
+                      <Moon className="w-3.5 h-3.5" />
+                      <span>Dunkel</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettingsDraft((prev) => ({ ...prev, theme: 'light' }));
+                        onToggleDarkMode(false);
+                      }}
+                      className={`inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-full text-xs font-medium transition-colors ${
+                        settingsDraft.theme === 'light'
+                          ? 'bg-[var(--md-primary)] text-white'
+                          : 'text-[var(--md-on-surface-variant)]'
+                      }`}
+                    >
+                      <Sun className="w-3.5 h-3.5" />
+                      <span>Hell</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Default Volume */}
+                <div className="p-4 rounded-2xl bg-[var(--md-surface-container-low)] space-y-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <label htmlFor="setting-default-vol" className="text-sm font-medium text-[var(--md-on-surface)]">
+                      Standard-Lautstärke beim Start
+                    </label>
+                    <span className="font-mono-tabular text-xs font-semibold text-[var(--md-primary-text)]">
+                      {Math.round(settingsDraft.defaultVolume * 100)}%
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <Volume2 className="w-4 h-4 text-[var(--md-on-surface-variant)] shrink-0" />
+                    <input
+                      id="setting-default-vol"
+                      type="range"
+                      min={0.05}
+                      max={1}
+                      step={0.05}
+                      value={settingsDraft.defaultVolume}
+                      onChange={(e) =>
+                        setSettingsDraft((prev) => ({
+                          ...prev,
+                          defaultVolume: Number.parseFloat(e.target.value),
+                        }))
+                      }
+                      className="flex-1 accent-[var(--md-primary)]"
+                    />
+                  </div>
+                </div>
+
+                {/* Boolean Playback & View Switches */}
+                <div className="divide-y divide-[var(--md-outline)] rounded-2xl bg-[var(--md-surface-container-low)] overflow-hidden">
+                  {(
+                    [
+                      {
+                        key: 'autoplay',
+                        title: 'Automatische Wiedergabe',
+                        desc: 'Spielt nach Titelende automatisch den nächsten Song in der Warteschlange ab.',
+                      },
+                      {
+                        key: 'defaultShuffle',
+                        title: 'Zufallswiedergabe als Standard',
+                        desc: 'Aktiviert beim Anmelden automatisch den Shuffle-Modus.',
+                      },
+                      {
+                        key: 'defaultRepeat',
+                        title: 'Wiederholen als Standard',
+                        desc: 'Wiederholt den aktuellen Titel nach Ablauf automatisch.',
+                      },
+                      {
+                        key: 'compactMode',
+                        title: 'Kompakte Listenansicht',
+                        desc: 'Zeigt Titellisten mit geringerer Zeilenhöhe ohne Albumspalte an.',
+                      },
+                      {
+                        key: 'showAudioSpecs',
+                        title: 'Audio-Qualitätsinfos anzeigen',
+                        desc: 'Zeigt Format und Abtastrate wie FLAC oder OPUS in Titellisten und im Player an.',
+                      },
+                    ] as const
+                  ).map((item) => {
+                    const checked = settingsDraft[item.key];
+                    return (
+                      <label
+                        key={item.key}
+                        className="flex items-center justify-between gap-4 px-4 py-3.5 cursor-pointer hover:bg-[var(--md-surface-container)] transition-colors"
+                      >
+                        <span className="min-w-0">
+                          <span className="block text-sm font-medium text-[var(--md-on-surface)]">
+                            {item.title}
+                          </span>
+                          <span className="block text-xs text-[var(--md-on-surface-variant)] mt-0.5">
+                            {item.desc}
+                          </span>
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setSettingsDraft((prev) => ({
+                              ...prev,
+                              [item.key]: e.target.checked,
+                            }))
+                          }
+                          className="sr-only"
+                        />
+                        <span
+                          aria-hidden="true"
+                          className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
+                            checked ? 'bg-[var(--md-primary)] justify-end' : 'bg-[var(--md-surface-container-high)] justify-start'
+                          }`}
+                        >
+                          <span className="w-5 h-5 rounded-full bg-white shadow" />
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center justify-end gap-3 pt-1">
+                  <button
+                    type="submit"
+                    disabled={savingSettings}
+                    className="inline-flex items-center gap-2 min-h-[44px] px-6 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92 disabled:opacity-50"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>{savingSettings ? 'Speichert...' : 'Einstellungen speichern'}</span>
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handleSaveProfileAndPassword} className="space-y-4">
+                <div className="space-y-1">
+                  <label htmlFor="acc-display-name" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                    Anzeigename
+                  </label>
+                  <input
+                    id="acc-display-name"
+                    type="text"
+                    required
+                    minLength={2}
+                    value={nameDraft}
+                    onChange={(e) => setNameDraft(e.target.value)}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
+                  />
+                </div>
+
+                <div className="pt-2 border-t border-[var(--md-outline)] space-y-3">
+                  <p className="text-xs font-semibold text-[var(--md-on-surface)]">
+                    Passwort ändern (optional)
+                  </p>
+                  <div className="space-y-1">
+                    <label htmlFor="acc-cur-pw" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                      Aktuelles Passwort
+                    </label>
+                    <input
+                      id="acc-cur-pw"
+                      type="password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      autoComplete="current-password"
+                      className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label htmlFor="acc-new-pw" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Neues Passwort (min. 8 Zeichen)
+                      </label>
+                      <input
+                        id="acc-new-pw"
+                        type="password"
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        autoComplete="new-password"
+                        className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="acc-confirm-pw" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Neues Passwort bestätigen
+                      </label>
+                      <input
+                        id="acc-confirm-pw"
+                        type="password"
+                        value={confirmNewPassword}
+                        onChange={(e) => setConfirmNewPassword(e.target.value)}
+                        autoComplete="new-password"
+                        className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-3 pt-1">
+                  <button
+                    type="submit"
+                    disabled={savingAccount}
+                    className="inline-flex items-center gap-2 min-h-[44px] px-6 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92 disabled:opacity-50"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>{savingAccount ? 'Speichert...' : 'Kontodaten speichern'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
           </>
         )}
-
-        {/* Theme Switch */}
-        <div className="flex items-center justify-between gap-4 p-4 rounded-2xl bg-[var(--md-surface-container-low)] border-t border-[var(--md-outline)]">
-          <div>
-            <p className="text-sm font-medium text-[var(--md-on-surface)]">Erscheinungsbild</p>
-            <p className="text-xs text-[var(--md-on-surface-variant)]">
-              {darkMode ? 'Dunkler Modus aktiv' : 'Heller Modus aktiv'}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onToggleDarkMode}
-            className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-full bg-[var(--md-surface)] border border-[var(--md-outline)] text-xs font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container)]"
-          >
-            {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            <span>{darkMode ? 'Hell aktivieren' : 'Dunkel aktivieren'}</span>
-          </button>
-        </div>
       </div>
     </div>
   );

@@ -6,14 +6,14 @@ import type {
   Album,
   BootstrapPayload,
   Collection,
+  MusicLibrary,
   Song,
   SongRequest,
   SongRequestStatus,
-  User,
   UserRole,
+  UserSettings,
   UserStatus,
 } from './src/types';
-import { computeTasteProfile, generatePersonalizedPlaylists } from './src/utils/recommendations';
 import {
   deriveFallbackTagsFromFilename,
   detectAudioFormat,
@@ -24,6 +24,14 @@ import {
 import { normalizeLyricsText } from './src/utils/lyrics';
 import { sortSongRequests } from './src/utils/songRequests';
 import { ensureSynthesizedTrack } from './src/server/audioSynth';
+import {
+  canUserAccessMediaFilename,
+  canUserAccessSong,
+  DEFAULT_USER_SETTINGS,
+  filterAlbumsForUser,
+  filterSongsForUser,
+  normalizeUserSettings,
+} from './src/server/musicLibraries';
 import {
   createInitialDatabaseState,
   LEGACY_DEMO_ALBUM_IDS,
@@ -112,9 +120,10 @@ function saveExtractedCover(songId: string, cover: ParsedAudioCover): string | u
 }
 
 function enrichSongFormatMetadata(song: Song): void {
-  if ('bpm' in song) {
-    delete (song as unknown as Record<string, unknown>).bpm;
-  }
+  const legacyRecord = song as unknown as Record<string, unknown>;
+  if ('bpm' in legacyRecord) delete legacyRecord.bpm;
+  if ('genre' in legacyRecord) delete legacyRecord.genre;
+  if ('moods' in legacyRecord) delete legacyRecord.moods;
   if (!song.audioFormat) {
     song.audioFormat = detectAudioFormat(song.audioUrl);
   }
@@ -169,8 +178,62 @@ function reconcileAdminFromEnv(state: DatabaseState): boolean {
   });
   if (state.songs.length !== beforeSongs) changed = true;
 
+  if (!Array.isArray(state.musicLibraries)) {
+    state.musicLibraries = [];
+    changed = true;
+  }
+
   const validUserIds = new Set(state.users.map((u) => u.id));
   const validSongIds = new Set(state.songs.map((s) => s.id));
+  const validLibIds = new Set(state.musicLibraries.map((l) => l.id));
+
+  for (const lib of state.musicLibraries) {
+    const cleanedAllowed = lib.allowedUserIds.filter((id) => validUserIds.has(id));
+    if (cleanedAllowed.length !== lib.allowedUserIds.length) {
+      lib.allowedUserIds = cleanedAllowed;
+      changed = true;
+    }
+  }
+
+  for (const song of state.songs) {
+    if (Array.isArray(song.libraryIds)) {
+      const cleaned = Array.from(new Set(song.libraryIds.filter((id) => validLibIds.has(id))));
+      if (cleaned.length !== song.libraryIds.length) {
+        song.libraryIds = cleaned;
+        changed = true;
+      }
+    }
+  }
+
+  for (const alb of state.albums) {
+    const rec = alb as unknown as Record<string, unknown>;
+    if ('genre' in rec) {
+      delete rec.genre;
+      changed = true;
+    }
+  }
+
+  for (const req of state.songRequests) {
+    const rec = req as unknown as Record<string, unknown>;
+    if ('genre' in rec) {
+      delete rec.genre;
+      changed = true;
+    }
+  }
+
+  for (const u of state.users) {
+    const rec = u as unknown as Record<string, unknown>;
+    if ('preferredGenres' in rec) {
+      delete rec.preferredGenres;
+      changed = true;
+    }
+    const normalizedSettings = normalizeUserSettings(u.settings);
+    if (!u.settings || JSON.stringify(u.settings) !== JSON.stringify(normalizedSettings)) {
+      u.settings = normalizedSettings;
+      changed = true;
+    }
+  }
+
   const beforeCols = state.collections.length;
   state.collections = state.collections.filter(
     (c) => validUserIds.has(c.ownerId) && !LEGACY_DEMO_COLLECTION_IDS.has(c.id)
@@ -202,7 +265,7 @@ function reconcileAdminFromEnv(state: DatabaseState): boolean {
       email: envConfig.email,
       role: 'admin',
       status: 'active',
-      preferredGenres: ['Electronic', 'Ambient', 'Indie'],
+      settings: { ...DEFAULT_USER_SETTINGS },
       favoriteSongIds: [],
       playHistory: [],
       createdAt: new Date().toISOString(),
@@ -258,6 +321,9 @@ function loadDatabase(): DatabaseState {
         if (!Array.isArray(parsed.songRequests)) {
           parsed.songRequests = [];
         }
+        if (!Array.isArray(parsed.musicLibraries)) {
+          parsed.musicLibraries = [];
+        }
         for (const s of parsed.songs) {
           enrichSongFormatMetadata(s);
         }
@@ -296,6 +362,39 @@ function isAdminSetupRequired(): boolean {
   return !db.users.some((u) => u.role === 'admin' && u.status === 'active' && Boolean(u.passwordHash));
 }
 
+function resolveValidLibraryIds(raw: unknown): string[] {
+  const validIds = new Set(db.musicLibraries.map((l) => l.id));
+  if (Array.isArray(raw)) {
+    return Array.from(
+      new Set(
+        raw
+          .filter((item): item is string => typeof item === 'string')
+          .map((s) => s.trim())
+          .filter((id) => validIds.has(id))
+      )
+    );
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        return resolveValidLibraryIds(JSON.parse(trimmed));
+      } catch {
+        return [];
+      }
+    }
+    return Array.from(
+      new Set(
+        trimmed
+          .split(',')
+          .map((s) => s.trim())
+          .filter((id) => validIds.has(id))
+      )
+    );
+  }
+  return [];
+}
+
 function buildBootstrapPayload(userId?: string | null): BootstrapPayload {
   const activeUser = userId
     ? db.users.find((u) => u.id === userId && u.status === 'active') ?? null
@@ -310,42 +409,48 @@ function buildBootstrapPayload(userId?: string | null): BootstrapPayload {
       songs: [],
       collections: [],
       songRequests: [],
-      personalizedPlaylists: [],
-      tasteProfile: {
-        topGenres: [],
-        topMoods: [],
-        favoriteCount: 0,
-        totalPlays: 0,
-      },
     };
   }
 
-  const sanitizedUser = sanitizeUser(activeUser);
-  const userCollections = db.collections.filter((c) => c.ownerId === activeUser.id);
-  const tasteProfile = computeTasteProfile(sanitizedUser, db.songs, userCollections);
-  const personalizedPlaylists = generatePersonalizedPlaylists(
-    sanitizedUser,
-    db.songs,
-    db.albums,
-    userCollections
-  );
+  const isAdmin = activeUser.role === 'admin';
+  const visibleSongs = filterSongsForUser(activeUser, db.songs, db.musicLibraries, isAdmin);
+  const visibleSongIds = new Set(visibleSongs.map((s) => s.id));
+  const visibleAlbums = filterAlbumsForUser(activeUser, db.albums, db.songs, db.musicLibraries);
 
-  const visibleRequests =
-    activeUser.role === 'admin'
-      ? sortSongRequests(db.songRequests)
-      : sortSongRequests(db.songRequests.filter((r) => r.requestedById === activeUser.id));
+  const rawSanitized = sanitizeUser(activeUser);
+  const sanitizedUser = {
+    ...rawSanitized,
+    settings: normalizeUserSettings(rawSanitized.settings),
+    favoriteSongIds: rawSanitized.favoriteSongIds.filter((id) => visibleSongIds.has(id)),
+    playHistory: rawSanitized.playHistory.filter((p) => visibleSongIds.has(p.songId)),
+  };
+
+  const userCollections = db.collections
+    .filter((c) => c.ownerId === activeUser.id)
+    .map((c) => ({
+      ...c,
+      songIds: c.songIds.filter((id) => visibleSongIds.has(id)),
+    }));
+
+  const visibleRequests = isAdmin
+    ? sortSongRequests(db.songRequests)
+    : sortSongRequests(db.songRequests.filter((r) => r.requestedById === activeUser.id));
 
   return {
     currentUser: sanitizedUser,
     requiresAdminSetup: isAdminSetupRequired(),
     mediaToken: signMediaToken(activeUser.id),
-    users: activeUser.role === 'admin' ? db.users.map(sanitizeUser) : [],
-    albums: db.albums,
-    songs: db.songs,
+    users: isAdmin
+      ? db.users.map((u) => ({
+          ...sanitizeUser(u),
+          settings: normalizeUserSettings(u.settings),
+        }))
+      : [],
+    albums: visibleAlbums,
+    songs: visibleSongs,
     collections: userCollections,
     songRequests: visibleRequests,
-    personalizedPlaylists,
-    tasteProfile,
+    ...(isAdmin ? { musicLibraries: db.musicLibraries } : {}),
   };
 }
 
@@ -479,21 +584,23 @@ async function startServer() {
   app.use(express.json({ limit: '5mb' }));
 
   function requireMediaAuth(req: express.Request, res: express.Response, next: express.NextFunction): void {
-    const headerUser = resolveRequestUser(req);
-    if (headerUser) {
-      next();
-      return;
-    }
-    const rawMt = typeof req.query.mt === 'string' ? req.query.mt.trim() : '';
-    const mediaPayload = verifyMediaToken(rawMt);
-    if (mediaPayload) {
-      const user = db.users.find((u) => u.id === mediaPayload.sub && u.status === 'active');
-      if (user) {
-        next();
-        return;
+    let mediaUser = resolveRequestUser(req);
+    if (!mediaUser) {
+      const rawMt = typeof req.query.mt === 'string' ? req.query.mt.trim() : '';
+      const mediaPayload = verifyMediaToken(rawMt);
+      if (mediaPayload) {
+        mediaUser = db.users.find((u) => u.id === mediaPayload.sub && u.status === 'active') ?? null;
       }
     }
-    res.status(401).json({ error: 'Anmeldung erforderlich.' });
+    if (!mediaUser) {
+      res.status(401).json({ error: 'Anmeldung erforderlich.' });
+      return;
+    }
+    if (!canUserAccessMediaFilename(mediaUser, req.path, db)) {
+      res.status(403).json({ error: 'Kein Zugriff auf diese Mediendatei.' });
+      return;
+    }
+    next();
   }
 
   // Serve uploaded & synthesized audio/cover assets with canonical MIME type, auth gate & byte-range streaming
@@ -573,7 +680,7 @@ async function startServer() {
         email: trimmedEmail || `${trimmedName.toLowerCase().replace(/[^a-z0-9._-]/g, '') || 'admin'}@pizzaschleppa.local`,
         role: 'admin',
         status: 'active',
-        preferredGenres: ['Electronic', 'Ambient', 'Indie'],
+        settings: { ...DEFAULT_USER_SETTINGS },
         favoriteSongIds: [],
         playHistory: [],
         createdAt: new Date().toISOString(),
@@ -639,8 +746,13 @@ async function startServer() {
       return;
     }
     const { songId } = req.body as { songId?: string };
-    if (!songId || !db.songs.some((s) => s.id === songId)) {
+    const song = db.songs.find((s) => s.id === songId);
+    if (!songId || !song) {
       res.status(400).json({ error: 'Ungültige Titel-ID.' });
+      return;
+    }
+    if (!canUserAccessSong(req.authUser!, song, db.musicLibraries)) {
+      res.status(403).json({ error: 'Kein Zugriff auf diesen Titel.' });
       return;
     }
 
@@ -667,6 +779,10 @@ async function startServer() {
       res.status(404).json({ error: 'Nutzer oder Titel nicht gefunden.' });
       return;
     }
+    if (!canUserAccessSong(req.authUser!, song, db.musicLibraries)) {
+      res.status(403).json({ error: 'Kein Zugriff auf diesen Titel.' });
+      return;
+    }
 
     song.playCount += 1;
     const now = new Date().toISOString();
@@ -681,8 +797,8 @@ async function startServer() {
     res.json(buildBootstrapPayload(req.authUser!.id));
   });
 
-  // Update user taste preferences
-  app.patch('/api/users/:id/preferences', requireAuth, (req: AuthedRequest, res) => {
+  // Update user settings & profile (display name, playback/UI settings, optional password change)
+  app.patch('/api/users/:id/settings', requireAuth, (req: AuthedRequest, res) => {
     if (req.authUser!.id !== req.params.id && req.authUser!.role !== 'admin') {
       res.status(403).json({ error: 'Keine Berechtigung für dieses Nutzerkonto.' });
       return;
@@ -692,15 +808,59 @@ async function startServer() {
       res.status(404).json({ error: 'Nutzer nicht gefunden.' });
       return;
     }
-    const { preferredGenres } = req.body as { preferredGenres?: string[] };
-    if (Array.isArray(preferredGenres)) {
-      user.preferredGenres = preferredGenres.filter((g) => typeof g === 'string' && g.trim().length > 0).slice(0, 6);
+
+    const { name, currentPassword, newPassword, settings } = req.body as {
+      name?: string;
+      currentPassword?: string;
+      newPassword?: string;
+      settings?: Partial<UserSettings>;
+    };
+
+    if (typeof name === 'string') {
+      const trimmedName = name.trim();
+      if (trimmedName.length < 2) {
+        res.status(400).json({ error: 'Der Anzeigename muss mindestens 2 Zeichen lang sein.' });
+        return;
+      }
+      const duplicate = db.users.some(
+        (u) => u.id !== user.id && u.name.toLowerCase() === trimmedName.toLowerCase()
+      );
+      if (duplicate) {
+        res.status(409).json({ error: 'Dieser Benutzername wird bereits verwendet.' });
+        return;
+      }
+      user.name = trimmedName;
     }
+
+    if (typeof newPassword === 'string' && newPassword.length > 0) {
+      if (user.id === 'u-admin' && resolveAdminEnvConfig().password.length > 0) {
+        res.status(409).json({
+          error: 'Das Admin-Passwort wird über die Umgebungsvariable ADMIN_PASSWORD gesteuert.',
+        });
+        return;
+      }
+      if (newPassword.length < 8) {
+        res.status(400).json({ error: 'Das neue Passwort muss mindestens 8 Zeichen lang sein.' });
+        return;
+      }
+      if (req.authUser!.role !== 'admin' || req.authUser!.id === user.id) {
+        if (!currentPassword || !verifyPassword(currentPassword, user.passwordHash)) {
+          res.status(403).json({ error: 'Das aktuelle Passwort ist nicht korrekt.' });
+          return;
+        }
+      }
+      user.passwordHash = hashPassword(newPassword);
+    }
+
+    if (settings && typeof settings === 'object') {
+      user.settings = normalizeUserSettings(settings, normalizeUserSettings(user.settings));
+    }
+
     saveDatabase(db);
     res.json(buildBootstrapPayload(req.authUser!.id));
   });
 
-  // Private collections CRUD
+  // Private collections (Playlists) CRUD
   app.post('/api/collections', requireAuth, (req: AuthedRequest, res) => {
     const owner = req.authUser!;
     const { name, description, songIds } = req.body as {
@@ -719,7 +879,12 @@ async function startServer() {
       name: name.trim(),
       description: (description ?? '').trim(),
       isPrivate: true,
-      songIds: Array.isArray(songIds) ? songIds.filter((id) => db.songs.some((s) => s.id === id)) : [],
+      songIds: Array.isArray(songIds)
+        ? songIds.filter((id) => {
+            const s = db.songs.find((item) => item.id === id);
+            return Boolean(s && canUserAccessSong(owner, s, db.musicLibraries));
+          })
+        : [],
       createdAt: now,
       updatedAt: now,
     };
@@ -752,14 +917,20 @@ async function startServer() {
     if (typeof description === 'string') {
       col.description = description.trim();
     }
-    if (addSongId && db.songs.some((s) => s.id === addSongId) && !col.songIds.includes(addSongId)) {
-      col.songIds.push(addSongId);
+    if (addSongId) {
+      const song = db.songs.find((s) => s.id === addSongId);
+      if (song && canUserAccessSong(req.authUser!, song, db.musicLibraries) && !col.songIds.includes(addSongId)) {
+        col.songIds.push(addSongId);
+      }
     }
     if (removeSongId) {
       col.songIds = col.songIds.filter((id) => id !== removeSongId);
     }
     if (Array.isArray(songIds)) {
-      col.songIds = songIds.filter((id) => db.songs.some((s) => s.id === id));
+      col.songIds = songIds.filter((id) => {
+        const s = db.songs.find((item) => item.id === id);
+        return Boolean(s && canUserAccessSong(req.authUser!, s, db.musicLibraries));
+      });
     }
     col.updatedAt = new Date().toISOString();
     saveDatabase(db);
@@ -803,14 +974,13 @@ async function startServer() {
         albumId,
         albumTitle,
         trackNumber,
-        genre,
-        moods,
         musicalKey,
         durationSec,
         lyrics,
         explicit,
         synthStyle,
         requestId,
+        libraryIds,
       } = req.body as Record<string, string | undefined>;
 
       let lrcFileText = '';
@@ -871,19 +1041,12 @@ async function startServer() {
 
       const finalTitle = title?.trim() || extractedTags.title || filenameFallback.title;
       const finalArtist = artist?.trim() || extractedTags.artist || filenameFallback.artist;
-      const finalGenre = genre?.trim() || extractedTags.genre || 'Offen';
 
       const finalMusicalKey = musicalKey?.trim() || extractedTags.musicalKey || '';
       const finalLyrics =
         lrcFileText ||
         (lyrics ? normalizeLyricsText(lyrics).trim() : '') ||
         (extractedTags.lyrics ? normalizeLyricsText(extractedTags.lyrics).trim() : '');
-
-      const parsedMoods = (moods || '')
-        .split(',')
-        .map((m) => m.trim())
-        .filter(Boolean)
-        .slice(0, 5);
 
       let coverUrl = coverFile ? `/media/${coverFile.filename}` : undefined;
       if (!coverUrl && extractedCover) {
@@ -911,7 +1074,6 @@ async function startServer() {
               title: candidateAlbumName,
               artist: finalArtist,
               releaseYear: extractedTags.year ?? new Date().getFullYear(),
-              genre: finalGenre,
               coverUrl: coverUrl || '',
               accentHue: '#2563EB',
               description: '',
@@ -953,14 +1115,14 @@ async function startServer() {
           ? manualTrackNum
           : extractedTags.trackNumber ?? (targetAlbum ? targetAlbum.trackOrder.length + 1 : 1);
 
+      const resolvedLibraryIds = resolveValidLibraryIds(libraryIds);
+
       const newSong: Song = {
         id: songId,
         title: finalTitle,
         artist: finalArtist,
         albumId: targetAlbum ? targetAlbum.id : '',
         trackNumber: finalTrackNumber,
-        genre: finalGenre,
-        moods: parsedMoods,
         musicalKey: finalMusicalKey,
         durationSec: parsedDuration,
         audioUrl,
@@ -973,6 +1135,7 @@ async function startServer() {
         playCount: 0,
         uploadedBy: req.authUser!.id,
         createdAt: new Date().toISOString(),
+        libraryIds: resolvedLibraryIds,
       };
 
       db.songs.unshift(newSong);
@@ -998,18 +1161,20 @@ async function startServer() {
       res.status(404).json({ error: 'Titel nicht gefunden.' });
       return;
     }
-    const { title, artist, albumId, genre, moods, musicalKey, lyrics, explicit, trackNumber } = req.body as Partial<Song>;
+    const { title, artist, albumId, musicalKey, lyrics, explicit, trackNumber, libraryIds } =
+      req.body as Partial<Song>;
 
     if (typeof title === 'string' && title.trim()) song.title = title.trim();
     if (typeof artist === 'string' && artist.trim()) song.artist = artist.trim();
-    if (typeof genre === 'string') song.genre = genre.trim() || 'Offen';
     if (typeof musicalKey === 'string') song.musicalKey = musicalKey.trim();
     if (typeof lyrics === 'string') song.lyrics = normalizeLyricsText(lyrics);
     if (typeof explicit === 'boolean') song.explicit = explicit;
     if (typeof trackNumber === 'number' && Number.isFinite(trackNumber)) {
       song.trackNumber = Math.max(1, Math.round(trackNumber));
     }
-    if (Array.isArray(moods)) song.moods = moods.map((m) => m.trim()).filter(Boolean).slice(0, 5);
+    if ('libraryIds' in (req.body as Record<string, unknown>)) {
+      song.libraryIds = resolveValidLibraryIds(libraryIds);
+    }
 
     if (typeof albumId === 'string' && albumId !== song.albumId) {
       const oldAlbum = db.albums.find((a) => a.id === song.albumId);
@@ -1087,9 +1252,9 @@ async function startServer() {
 
   // ADMIN ENDPOINTS: Albums CRUD
   app.post('/api/albums', requireAuth, requireAdmin, upload.single('coverFile'), (req: AuthedRequest, res) => {
-    const { title, artist, releaseYear, genre, description, coverUrl, accentHue } = req.body as Record<string, string>;
-    if (!title?.trim() || !artist?.trim() || !genre?.trim()) {
-      res.status(400).json({ error: 'Albumtitel, Interpret und Genre sind erforderlich.' });
+    const { title, artist, releaseYear, description, coverUrl, accentHue } = req.body as Record<string, string>;
+    if (!title?.trim() || !artist?.trim()) {
+      res.status(400).json({ error: 'Albumtitel und Interpret sind erforderlich.' });
       return;
     }
     const fileCover = req.file ? `/media/${req.file.filename}` : '';
@@ -1098,7 +1263,6 @@ async function startServer() {
       title: title.trim(),
       artist: artist.trim(),
       releaseYear: Number.parseInt(releaseYear || '2026', 10) || 2026,
-      genre: genre.trim(),
       coverUrl: fileCover || (coverUrl || '').trim() || '/src/assets/images/album_nachtschicht_1796664410826.jpg',
       accentHue: (accentHue || '#C83E2B').trim(),
       description: (description || '').trim(),
@@ -1115,10 +1279,9 @@ async function startServer() {
       res.status(404).json({ error: 'Album nicht gefunden.' });
       return;
     }
-    const { title, artist, releaseYear, genre, description, accentHue, trackOrder } = req.body as Partial<Album>;
+    const { title, artist, releaseYear, description, accentHue, trackOrder } = req.body as Partial<Album>;
     if (typeof title === 'string' && title.trim()) album.title = title.trim();
     if (typeof artist === 'string' && artist.trim()) album.artist = artist.trim();
-    if (typeof genre === 'string' && genre.trim()) album.genre = genre.trim();
     if (typeof description === 'string') album.description = description.trim();
     if (typeof accentHue === 'string' && accentHue.trim()) album.accentHue = accentHue.trim();
     if (typeof releaseYear === 'number' && Number.isFinite(releaseYear)) album.releaseYear = releaseYear;
@@ -1149,14 +1312,167 @@ async function startServer() {
     res.json(buildBootstrapPayload(req.authUser!.id));
   });
 
+  // ADMIN ENDPOINTS: Musiksammlungen (Logical storage partitions, invisible to regular listeners)
+  app.post('/api/libraries', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const { name, description, visibility, allowedUserIds, songIds } = req.body as {
+      name?: string;
+      description?: string;
+      visibility?: 'all' | 'restricted';
+      allowedUserIds?: string[];
+      songIds?: string[];
+    };
+
+    const trimmedName = (name ?? '').trim();
+    if (!trimmedName) {
+      res.status(400).json({ error: 'Bitte einen Namen für die Musiksammlung eingeben.' });
+      return;
+    }
+    if (db.musicLibraries.some((l) => l.name.toLowerCase() === trimmedName.toLowerCase())) {
+      res.status(409).json({ error: 'Eine Musiksammlung mit diesem Namen existiert bereits.' });
+      return;
+    }
+
+    const validUserIds = new Set(db.users.map((u) => u.id));
+    const cleanedAllowed = Array.isArray(allowedUserIds)
+      ? Array.from(new Set(allowedUserIds.filter((id) => validUserIds.has(id))))
+      : [];
+    const now = new Date().toISOString();
+
+    const newLib: MusicLibrary = {
+      id: `lib-${Date.now()}`,
+      name: trimmedName,
+      description: (description ?? '').trim(),
+      visibility: visibility === 'restricted' ? 'restricted' : 'all',
+      allowedUserIds: cleanedAllowed,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    db.musicLibraries.unshift(newLib);
+
+    if (Array.isArray(songIds) && songIds.length > 0) {
+      const targetIds = new Set(songIds);
+      for (const song of db.songs) {
+        if (targetIds.has(song.id)) {
+          const existing = Array.isArray(song.libraryIds) ? song.libraryIds : [];
+          if (!existing.includes(newLib.id)) {
+            song.libraryIds = [...existing, newLib.id];
+          }
+        }
+      }
+    }
+
+    saveDatabase(db);
+    res.status(201).json({ library: newLib, bootstrap: buildBootstrapPayload(req.authUser!.id) });
+  });
+
+  app.patch('/api/libraries/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const lib = db.musicLibraries.find((l) => l.id === req.params.id);
+    if (!lib) {
+      res.status(404).json({ error: 'Musiksammlung nicht gefunden.' });
+      return;
+    }
+
+    const { name, description, visibility, allowedUserIds, addSongId, removeSongId, songIds } =
+      req.body as {
+        name?: string;
+        description?: string;
+        visibility?: 'all' | 'restricted';
+        allowedUserIds?: string[];
+        addSongId?: string;
+        removeSongId?: string;
+        songIds?: string[];
+      };
+
+    if (typeof name === 'string') {
+      const trimmedName = name.trim();
+      if (!trimmedName) {
+        res.status(400).json({ error: 'Der Name der Musiksammlung darf nicht leer sein.' });
+        return;
+      }
+      if (
+        db.musicLibraries.some(
+          (l) => l.id !== lib.id && l.name.toLowerCase() === trimmedName.toLowerCase()
+        )
+      ) {
+        res.status(409).json({ error: 'Eine andere Musiksammlung trägt bereits diesen Namen.' });
+        return;
+      }
+      lib.name = trimmedName;
+    }
+
+    if (typeof description === 'string') {
+      lib.description = description.trim();
+    }
+    if (visibility === 'all' || visibility === 'restricted') {
+      lib.visibility = visibility;
+    }
+    if (Array.isArray(allowedUserIds)) {
+      const validUserIds = new Set(db.users.map((u) => u.id));
+      lib.allowedUserIds = Array.from(
+        new Set(allowedUserIds.filter((id) => validUserIds.has(id)))
+      );
+    }
+
+    if (addSongId) {
+      const targetSong = db.songs.find((s) => s.id === addSongId);
+      if (targetSong) {
+        const existing = Array.isArray(targetSong.libraryIds) ? targetSong.libraryIds : [];
+        if (!existing.includes(lib.id)) {
+          targetSong.libraryIds = [...existing, lib.id];
+        }
+      }
+    }
+
+    if (removeSongId) {
+      const targetSong = db.songs.find((s) => s.id === removeSongId);
+      if (targetSong && Array.isArray(targetSong.libraryIds)) {
+        targetSong.libraryIds = targetSong.libraryIds.filter((id) => id !== lib.id);
+      }
+    }
+
+    if (Array.isArray(songIds)) {
+      const desiredIds = new Set(songIds);
+      for (const song of db.songs) {
+        const existing = Array.isArray(song.libraryIds) ? song.libraryIds : [];
+        if (desiredIds.has(song.id)) {
+          if (!existing.includes(lib.id)) {
+            song.libraryIds = [...existing, lib.id];
+          }
+        } else if (existing.includes(lib.id)) {
+          song.libraryIds = existing.filter((id) => id !== lib.id);
+        }
+      }
+    }
+
+    lib.updatedAt = new Date().toISOString();
+    saveDatabase(db);
+    res.json({ library: lib, bootstrap: buildBootstrapPayload(req.authUser!.id) });
+  });
+
+  app.delete('/api/libraries/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const lib = db.musicLibraries.find((l) => l.id === req.params.id);
+    if (!lib) {
+      res.status(404).json({ error: 'Musiksammlung nicht gefunden.' });
+      return;
+    }
+    for (const song of db.songs) {
+      if (Array.isArray(song.libraryIds)) {
+        song.libraryIds = song.libraryIds.filter((id) => id !== lib.id);
+      }
+    }
+    db.musicLibraries = db.musicLibraries.filter((l) => l.id !== lib.id);
+    saveDatabase(db);
+    res.json(buildBootstrapPayload(req.authUser!.id));
+  });
+
   // ADMIN ENDPOINTS: User Management
   app.post('/api/users', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
-    const { name, email, password, role, preferredGenres } = req.body as {
+    const { name, email, password, role } = req.body as {
       name?: string;
       email?: string;
       password?: string;
       role?: UserRole;
-      preferredGenres?: string[];
     };
     if (!name?.trim() || !email?.trim()) {
       res.status(400).json({ error: 'Name und E-Mail-Adresse sind erforderlich.' });
@@ -1178,7 +1494,7 @@ async function startServer() {
       email: normalizedEmail,
       role: role === 'admin' ? 'admin' : 'listener',
       status: 'active',
-      preferredGenres: Array.isArray(preferredGenres) && preferredGenres.length > 0 ? preferredGenres : ['Ambient', 'Indie'],
+      settings: { ...DEFAULT_USER_SETTINGS },
       favoriteSongIds: [],
       playHistory: [],
       createdAt: new Date().toISOString(),
@@ -1195,13 +1511,12 @@ async function startServer() {
       res.status(404).json({ error: 'Nutzerkonto nicht gefunden.' });
       return;
     }
-    const { name, email, password, role, status, preferredGenres } = req.body as {
+    const { name, email, password, role, status } = req.body as {
       name?: string;
       email?: string;
       password?: string;
       role?: UserRole;
       status?: UserStatus;
-      preferredGenres?: string[];
     };
 
     if (typeof name === 'string' && name.trim()) user.name = name.trim();
@@ -1234,9 +1549,6 @@ async function startServer() {
       }
       user.status = status;
     }
-    if (Array.isArray(preferredGenres)) {
-      user.preferredGenres = preferredGenres.filter(Boolean).slice(0, 6);
-    }
 
     saveDatabase(db);
     res.json({ user: sanitizeUser(user), bootstrap: buildBootstrapPayload(req.authUser!.id) });
@@ -1257,6 +1569,9 @@ async function startServer() {
     }
     db.users = db.users.filter((u) => u.id !== target.id);
     db.collections = db.collections.filter((c) => c.ownerId !== target.id);
+    for (const lib of db.musicLibraries) {
+      lib.allowedUserIds = lib.allowedUserIds.filter((id) => id !== target.id);
+    }
     saveDatabase(db);
     res.json(buildBootstrapPayload(req.authUser!.id));
   });
@@ -1264,11 +1579,10 @@ async function startServer() {
   // SONG UPLOAD REQUESTS (Users request songs, Admins review & fulfill)
   app.post('/api/song-requests', requireAuth, (req: AuthedRequest, res) => {
     const requester = req.authUser!;
-    const { title, artist, albumHint, genre, referenceUrl, note } = req.body as {
+    const { title, artist, albumHint, referenceUrl, note } = req.body as {
       title?: string;
       artist?: string;
       albumHint?: string;
-      genre?: string;
       referenceUrl?: string;
       note?: string;
     };
@@ -1286,7 +1600,6 @@ async function startServer() {
       title: title.trim(),
       artist: artist.trim(),
       albumHint: (albumHint ?? '').trim(),
-      genre: (genre ?? '').trim() || 'Offen',
       referenceUrl: (referenceUrl ?? '').trim(),
       note: (note ?? '').trim(),
       status: 'pending',

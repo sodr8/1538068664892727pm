@@ -12,7 +12,6 @@ interface SongRequestModalProps {
     title: string;
     artist: string;
     albumHint: string;
-    genre: string;
     referenceUrl: string;
     note: string;
   }) => Promise<void>;
@@ -37,7 +36,6 @@ export const SongRequestModal: React.FC<SongRequestModalProps> = ({
   const [title, setTitle] = useState(initialQuery);
   const [artist, setArtist] = useState('');
   const [albumHint, setAlbumHint] = useState('');
-  const [genre, setGenre] = useState('Ambient');
   const [referenceUrl, setReferenceUrl] = useState('');
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -69,7 +67,6 @@ export const SongRequestModal: React.FC<SongRequestModalProps> = ({
         title: title.trim(),
         artist: artist.trim(),
         albumHint: albumHint.trim(),
-        genre: genre.trim(),
         referenceUrl: referenceUrl.trim(),
         note: note.trim(),
       });
@@ -156,7 +153,7 @@ export const SongRequestModal: React.FC<SongRequestModalProps> = ({
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1 sm:col-span-2">
               <label htmlFor="req-album" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
                 Album / Veröffentlichung (optional)
               </label>
@@ -166,20 +163,6 @@ export const SongRequestModal: React.FC<SongRequestModalProps> = ({
                 value={albumHint}
                 onChange={(e) => setAlbumHint(e.target.value)}
                 placeholder="z. B. Winter Session"
-                className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="req-genre" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                Genre
-              </label>
-              <input
-                id="req-genre"
-                type="text"
-                value={genre}
-                onChange={(e) => setGenre(e.target.value)}
-                placeholder="Ambient, Electronic, Indie..."
                 className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
               />
             </div>

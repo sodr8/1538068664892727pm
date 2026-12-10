@@ -13,7 +13,11 @@ import {
   ExternalLink,
   FileAudio,
   FileText,
+  Globe,
+  HardDrive,
   Inbox,
+  Layers,
+  Lock,
   MessageSquareQuote,
   Music2,
   PackageCheck,
@@ -35,6 +39,7 @@ import {
 import type {
   Album,
   BootstrapPayload,
+  MusicLibrary,
   Song,
   SongRequest,
   SongRequestStatus,
@@ -53,7 +58,6 @@ import {
 } from '../utils/audioMetadata';
 import { formatDuration, formatLrcTimestamp } from '../utils/format';
 import { normalizeLyricsText, parseLyrics } from '../utils/lyrics';
-import { computeTasteProfile } from '../utils/recommendations';
 import {
   countPendingSongRequests,
   getSongRequestStatusLabel,
@@ -62,7 +66,7 @@ import {
 import * as api from '../api/client';
 import { ArtworkCover } from './ArtworkCover';
 
-type AdminTab = 'songs' | 'requests' | 'albums' | 'lyrics' | 'users' | 'system';
+type AdminTab = 'songs' | 'libraries' | 'requests' | 'albums' | 'lyrics' | 'users' | 'system';
 
 interface AdminPanelProps {
   data: BootstrapPayload;
@@ -94,18 +98,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const currentActorId = data.currentUser?.id ?? 'u-admin';
 
   const albumById = useMemo(() => new Map(data.albums.map((a) => [a.id, a])), [data.albums]);
+  const musicLibraries = useMemo(() => data.musicLibraries ?? [], [data.musicLibraries]);
+  const libraryById = useMemo(
+    () => new Map(musicLibraries.map((lib) => [lib.id, lib])),
+    [musicLibraries]
+  );
 
   // --- TAB 1: SONGS & UPLOAD ---
   const [songSearch, setSongSearch] = useState('');
+  const [songLibraryFilter, setSongLibraryFilter] = useState<string>('all');
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [showOptionalUploadMeta, setShowOptionalUploadMeta] = useState(false);
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadArtist, setUploadArtist] = useState('');
   const [uploadAlbumId, setUploadAlbumId] = useState('');
   const [uploadAlbumTitle, setUploadAlbumTitle] = useState('');
-  const [uploadGenre, setUploadGenre] = useState('');
-  const [uploadMoods, setUploadMoods] = useState('');
   const [uploadKey, setUploadKey] = useState('');
+  const [uploadLibraryIds, setUploadLibraryIds] = useState<string[]>([]);
   const [uploadSynthStyle, setUploadSynthStyle] = useState<'ambient' | 'electronic' | 'acoustic' | 'indie'>('indie');
   const [uploadLyrics, setUploadLyrics] = useState('');
   const [uploadAudioFile, setUploadAudioFile] = useState<File | null>(null);
@@ -122,9 +131,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [editTitle, setEditTitle] = useState('');
   const [editArtist, setEditArtist] = useState('');
   const [editAlbumId, setEditAlbumId] = useState('');
-  const [editGenre, setEditGenre] = useState('');
   const [editKey, setEditKey] = useState('');
-  const [editMoods, setEditMoods] = useState('');
+  const [editLibraryIds, setEditLibraryIds] = useState<string[]>([]);
 
   useEffect(() => {
     return () => {
@@ -136,24 +144,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const filteredSongs = useMemo(() => {
     const q = songSearch.trim().toLowerCase();
-    if (!q) return data.songs;
-    return data.songs.filter(
-      (s) =>
+    return data.songs.filter((s) => {
+      const assignedIds = s.libraryIds ?? [];
+      if (songLibraryFilter === '__default__' && assignedIds.length > 0) return false;
+      if (
+        songLibraryFilter !== 'all' &&
+        songLibraryFilter !== '__default__' &&
+        !assignedIds.includes(songLibraryFilter)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      const albTitle = albumById.get(s.albumId)?.title.toLowerCase() ?? '';
+      return (
         s.title.toLowerCase().includes(q) ||
         s.artist.toLowerCase().includes(q) ||
-        s.genre.toLowerCase().includes(q) ||
+        albTitle.includes(q) ||
         (s.audioFormat || '').toLowerCase().includes(q)
-    );
-  }, [data.songs, songSearch]);
+      );
+    });
+  }, [albumById, data.songs, songLibraryFilter, songSearch]);
 
   const resetUploadForm = () => {
     setUploadTitle('');
     setUploadArtist('');
     setUploadAlbumId('');
     setUploadAlbumTitle('');
-    setUploadGenre('');
-    setUploadMoods('');
     setUploadKey('');
+    setUploadLibraryIds([]);
     setUploadLyrics('');
     setUploadAudioFile(null);
     setUploadLrcFile(null);
@@ -276,9 +294,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (uploadArtist.trim()) fd.append('artist', uploadArtist.trim());
       if (uploadAlbumId) fd.append('albumId', uploadAlbumId);
       if (uploadAlbumTitle.trim()) fd.append('albumTitle', uploadAlbumTitle.trim());
-      if (uploadGenre.trim()) fd.append('genre', uploadGenre.trim());
-      if (uploadMoods.trim()) fd.append('moods', uploadMoods.trim());
       if (uploadKey.trim()) fd.append('musicalKey', uploadKey.trim());
+      if (uploadLibraryIds.length > 0) {
+        fd.append('libraryIds', JSON.stringify(uploadLibraryIds));
+      }
       if (uploadLyrics.trim()) fd.append('lyrics', uploadLyrics.trim());
       fd.append('synthStyle', uploadSynthStyle);
       fd.append('uploadedBy', currentActorId);
@@ -318,9 +337,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setEditTitle(song.title);
     setEditArtist(song.artist);
     setEditAlbumId(song.albumId);
-    setEditGenre(song.genre);
     setEditKey(song.musicalKey);
-    setEditMoods(song.moods.join(', '));
+    setEditLibraryIds(song.libraryIds ?? []);
   };
 
   const handleSaveSongEdit = async (e: React.FormEvent) => {
@@ -331,12 +349,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         title: editTitle,
         artist: editArtist,
         albumId: editAlbumId,
-        genre: editGenre.trim() || 'Offen',
         musicalKey: editKey.trim(),
-        moods: editMoods
-          .split(',')
-          .map((m) => m.trim())
-          .filter(Boolean),
+        libraryIds: editLibraryIds,
         actorId: currentActorId,
       });
       onDataUpdated(res.bootstrap);
@@ -350,13 +364,157 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  // --- TAB 1B: MUSIKSAMMLUNGEN (Admin-only logical partitions) ---
+  const [selectedLibraryId, setSelectedLibraryId] = useState<string>('__default__');
+  const [showNewLibraryForm, setShowNewLibraryForm] = useState(false);
+  const [newLibName, setNewLibName] = useState('');
+  const [newLibDesc, setNewLibDesc] = useState('');
+  const [newLibVisibility, setNewLibVisibility] = useState<'all' | 'restricted'>('all');
+  const [newLibAllowedUserIds, setNewLibAllowedUserIds] = useState<string[]>([]);
+
+  const activeLibrary: MusicLibrary | null =
+    selectedLibraryId === '__default__'
+      ? null
+      : musicLibraries.find((lib) => lib.id === selectedLibraryId) ?? null;
+
+  const [libNameDraft, setLibNameDraft] = useState('');
+  const [libDescDraft, setLibDescDraft] = useState('');
+  const [libVisibilityDraft, setLibVisibilityDraft] = useState<'all' | 'restricted'>('all');
+  const [libAllowedUserIdsDraft, setLibAllowedUserIdsDraft] = useState<string[]>([]);
+  const [libAddSongId, setLibAddSongId] = useState('');
+
+  useEffect(() => {
+    if (activeLibrary) {
+      setLibNameDraft(activeLibrary.name);
+      setLibDescDraft(activeLibrary.description);
+      setLibVisibilityDraft(activeLibrary.visibility);
+      setLibAllowedUserIdsDraft(activeLibrary.allowedUserIds);
+      setLibAddSongId('');
+    }
+  }, [activeLibrary]);
+
+  const defaultStorageSongs = useMemo(
+    () => data.songs.filter((s) => !s.libraryIds || s.libraryIds.length === 0),
+    [data.songs]
+  );
+
+  const activeLibrarySongs = useMemo(() => {
+    if (!activeLibrary) return [];
+    return data.songs.filter((s) => s.libraryIds?.includes(activeLibrary.id));
+  }, [activeLibrary, data.songs]);
+
+  const availableSongsForActiveLibrary = useMemo(() => {
+    if (!activeLibrary) return [];
+    return data.songs.filter((s) => !s.libraryIds?.includes(activeLibrary.id));
+  }, [activeLibrary, data.songs]);
+
+  const handleCreateLibrary = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newLibName.trim()) {
+      setBannerMessage({ type: 'err', text: 'Bitte einen Namen für die Musiksammlung angeben.' });
+      return;
+    }
+    try {
+      const res = await api.createMusicLibrary({
+        name: newLibName.trim(),
+        description: newLibDesc.trim(),
+        visibility: newLibVisibility,
+        allowedUserIds: newLibVisibility === 'restricted' ? newLibAllowedUserIds : [],
+      });
+      onDataUpdated(res.bootstrap);
+      setSelectedLibraryId(res.library.id);
+      setShowNewLibraryForm(false);
+      setNewLibName('');
+      setNewLibDesc('');
+      setNewLibVisibility('all');
+      setNewLibAllowedUserIds([]);
+      setBannerMessage({ type: 'ok', text: `Musiksammlung „${res.library.name}“ erstellt.` });
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Musiksammlung konnte nicht erstellt werden.',
+      });
+    }
+  };
+
+  const handleSaveLibrarySettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeLibrary) return;
+    if (!libNameDraft.trim()) {
+      setBannerMessage({ type: 'err', text: 'Der Sammlungsname darf nicht leer sein.' });
+      return;
+    }
+    try {
+      const res = await api.updateMusicLibrary(activeLibrary.id, {
+        name: libNameDraft.trim(),
+        description: libDescDraft.trim(),
+        visibility: libVisibilityDraft,
+        allowedUserIds: libVisibilityDraft === 'restricted' ? libAllowedUserIdsDraft : [],
+      });
+      onDataUpdated(res.bootstrap);
+      setBannerMessage({ type: 'ok', text: `Sammlung „${res.library.name}“ gespeichert.` });
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Sammlung konnte nicht aktualisiert werden.',
+      });
+    }
+  };
+
+  const handleAddSongToActiveLibrary = async (songId: string) => {
+    if (!activeLibrary || !songId) return;
+    try {
+      const res = await api.updateMusicLibrary(activeLibrary.id, { addSongId: songId });
+      onDataUpdated(res.bootstrap);
+      setLibAddSongId('');
+      setBannerMessage({ type: 'ok', text: `Titel zur Sammlung „${activeLibrary.name}“ hinzugefügt.` });
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Titel konnte nicht hinzugefügt werden.',
+      });
+    }
+  };
+
+  const handleRemoveSongFromActiveLibrary = async (songId: string) => {
+    if (!activeLibrary) return;
+    try {
+      const res = await api.updateMusicLibrary(activeLibrary.id, { removeSongId: songId });
+      onDataUpdated(res.bootstrap);
+      setBannerMessage({ type: 'ok', text: `Titel aus Sammlung „${activeLibrary.name}“ entfernt.` });
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Titel konnte nicht entfernt werden.',
+      });
+    }
+  };
+
+  const handleDeleteActiveLibrary = async () => {
+    if (!activeLibrary) return;
+    const deletedName = activeLibrary.name;
+    try {
+      const next = await api.deleteMusicLibrary(activeLibrary.id);
+      onDataUpdated(next);
+      setSelectedLibraryId('__default__');
+      setBannerMessage({
+        type: 'ok',
+        text: `Sammlung „${deletedName}“ gelöscht. Zugehörige Titel bleiben erhalten.`,
+      });
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Sammlung konnte nicht gelöscht werden.',
+      });
+    }
+  };
+
   // --- TAB 2: ALBUMS ---
   const [selectedAlbumId, setSelectedAlbumId] = useState<string>(data.albums[0]?.id ?? '');
   const [showAlbumForm, setShowAlbumForm] = useState(false);
   const [newAlbTitle, setNewAlbTitle] = useState('');
   const [newAlbArtist, setNewAlbArtist] = useState('');
   const [newAlbYear, setNewAlbYear] = useState('2026');
-  const [newAlbGenre, setNewAlbGenre] = useState('Ambient');
   const [newAlbDesc, setNewAlbDesc] = useState('');
   const [newAlbCoverUrl, setNewAlbCoverUrl] = useState(STUDIO_COVERS[0].url);
   const [newAlbCoverFile, setNewAlbCoverFile] = useState<File | null>(null);
@@ -384,7 +542,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       fd.append('title', newAlbTitle.trim());
       fd.append('artist', newAlbArtist.trim());
       fd.append('releaseYear', newAlbYear);
-      fd.append('genre', newAlbGenre);
       fd.append('description', newAlbDesc.trim());
       fd.append('coverUrl', newAlbCoverUrl);
       fd.append('actorId', currentActorId);
@@ -494,7 +651,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [newUserEmail, setNewUserEmail] = useState('');
   const [newUserPassword, setNewUserPassword] = useState('');
   const [newUserRole, setNewUserRole] = useState<UserRole>('listener');
-  const [newUserGenres, setNewUserGenres] = useState('Ambient, Indie');
 
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
@@ -521,10 +677,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         email: newUserEmail.trim(),
         password: newUserPassword,
         role: newUserRole,
-        preferredGenres: newUserGenres
-          .split(',')
-          .map((g) => g.trim())
-          .filter(Boolean),
         actorId: currentActorId,
       });
       onDataUpdated(res.bootstrap);
@@ -575,7 +727,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // --- TAB 5: SONG REQUESTS ---
+  // --- TAB 5: SONG REQUESTS OVERVIEW ---
   const [requestStatusFilter, setRequestStatusFilter] = useState<'all' | SongRequestStatus>('all');
   const [requestSearch, setRequestSearch] = useState('');
 
@@ -595,7 +747,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return (
         req.title.toLowerCase().includes(q) ||
         req.artist.toLowerCase().includes(q) ||
-        req.genre.toLowerCase().includes(q) ||
         requester.includes(q)
       );
     });
@@ -629,7 +780,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     resetUploadForm();
     setUploadTitle(reqItem.title);
     setUploadArtist(reqItem.artist);
-    setUploadGenre(reqItem.genre && reqItem.genre !== 'Offen' ? reqItem.genre : '');
     setUploadRequestId(reqItem.id);
     setShowOptionalUploadMeta(true);
     setShowUploadModal(true);
@@ -806,6 +956,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const tabLabels: Record<AdminTab, string> = {
     songs: 'Titel & Upload',
+    libraries: 'Musiksammlungen',
     requests: 'Song-Anfragen',
     albums: 'Alben konfigurieren',
     lyrics: 'Lyrics-Editor',
@@ -838,6 +989,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             >
               <Upload className="w-4 h-4" />
               <span>Titel hochladen</span>
+            </button>
+          )}
+          {activeTab === 'libraries' && (
+            <button
+              type="button"
+              onClick={() => setShowNewLibraryForm((v) => !v)}
+              className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92 whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Neue Sammlung</span>
             </button>
           )}
           {activeTab === 'requests' && (
@@ -911,7 +1072,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
-      {/* Spotify-inspired Single-Column Workspace with Horizontal Section Tabs */}
+      {/* Single-Column Workspace with Horizontal Section Tabs */}
       <div className="space-y-6">
         <nav
           aria-label="Admin Bereiche"
@@ -920,6 +1081,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           {(
             [
               { id: 'songs', label: 'Titel & Upload', icon: Music2, count: data.songs.length },
+              { id: 'libraries', label: 'Musiksammlungen', icon: Layers, count: musicLibraries.length },
               { id: 'requests', label: 'Anfragen', icon: Inbox, count: pendingRequestsCount },
               { id: 'albums', label: 'Alben', icon: Disc3, count: data.albums.length },
               { id: 'lyrics', label: 'Lyrics-Editor', icon: MessageSquareQuote },
@@ -955,15 +1117,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           {/* TAB 1: SONGS TABLE */}
           {activeTab === 'songs' && (
             <div className="space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <input
-                  type="search"
-                  value={songSearch}
-                  onChange={(e) => setSongSearch(e.target.value)}
-                  placeholder="Titel, Interpret oder Genre filtern..."
-                  aria-label="Admin Titelliste filtern"
-                  className="w-full sm:max-w-sm min-h-[44px] px-4 rounded-full bg-[var(--md-surface-container)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
-                />
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1">
+                  <input
+                    type="search"
+                    value={songSearch}
+                    onChange={(e) => setSongSearch(e.target.value)}
+                    placeholder="Titel, Interpret, Album oder Format filtern..."
+                    aria-label="Admin Titelliste filtern"
+                    className="w-full sm:max-w-xs min-h-[44px] px-4 rounded-full bg-[var(--md-surface-container)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
+                  />
+                  <select
+                    value={songLibraryFilter}
+                    onChange={(e) => setSongLibraryFilter(e.target.value)}
+                    aria-label="Nach Musiksammlung filtern"
+                    className="w-full sm:w-auto min-h-[44px] px-4 rounded-full bg-[var(--md-surface-container)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
+                  >
+                    <option value="all">Alle Sammlungen</option>
+                    <option value="__default__">Hauptspeicher (Standard)</option>
+                    {musicLibraries.map((lib) => (
+                      <option key={lib.id} value={lib.id}>
+                        {lib.name} {lib.visibility === 'restricted' ? '(Eingeschränkt)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <span className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)]">
                   {filteredSongs.length} von {data.songs.length} Titeln
                 </span>
@@ -975,7 +1153,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <tr className="border-b border-[var(--md-outline)] bg-[var(--md-surface-container)] text-xs font-medium text-[var(--md-on-surface-variant)]">
                       <th className="py-3 pl-4 pr-2">Titel</th>
                       <th className="hidden md:table-cell py-3 px-2.5">Album</th>
-                      <th className="hidden lg:table-cell py-3 px-2.5">Genre</th>
+                      <th className="hidden lg:table-cell py-3 px-2.5">Sammlung</th>
                       <th className="hidden sm:table-cell py-3 px-2.5">Format</th>
                       <th className="hidden sm:table-cell py-3 px-2 text-right">Dauer</th>
                       <th className="hidden lg:table-cell py-3 px-2 text-right">Plays</th>
@@ -991,7 +1169,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         >
                           {data.songs.length === 0
                             ? 'Noch keine Titel vorhanden. Klicke oben rechts auf „Titel hochladen“, um Audio-Dateien inklusive automatischer Tag-Erkennung zu importieren.'
-                            : 'Keine Titel im aktuellen Suchfilter gefunden.'}
+                            : 'Keine Titel im aktuellen Filter gefunden.'}
                         </td>
                       </tr>
                     ) : (
@@ -1003,6 +1181,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         const specTechOnly = specDetail.includes('·')
                           ? specDetail.split('·').slice(1).join('·').trim()
                           : '';
+                        const assignedLibs = (song.libraryIds ?? [])
+                          .map((id) => libraryById.get(id))
+                          .filter((lib): lib is MusicLibrary => Boolean(lib));
+                        const libraryLabel =
+                          assignedLibs.length > 0
+                            ? assignedLibs.map((lib) => lib.name).join(', ')
+                            : 'Hauptspeicher (Standard)';
+                        const hasRestrictedLib = assignedLibs.some((lib) => lib.visibility === 'restricted');
                         return (
                           <tr
                             key={song.id}
@@ -1029,8 +1215,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             <td className="hidden md:table-cell py-2.5 px-2.5 text-xs text-[var(--md-on-surface-variant)] whitespace-nowrap">
                               {alb?.title ?? (song.albumId === '' ? 'Single' : '—')}
                             </td>
-                            <td className="hidden lg:table-cell py-2.5 px-2.5 text-xs text-[var(--md-on-surface)] whitespace-nowrap">
-                              {song.genre}
+                            <td className="hidden lg:table-cell py-2.5 px-2.5 text-xs text-[var(--md-on-surface)] whitespace-nowrap max-w-[190px]">
+                              <span className="inline-flex items-center gap-1.5 truncate max-w-full">
+                                {hasRestrictedLib && (
+                                  <Lock className="w-3 h-3 shrink-0 text-[var(--md-primary-text)]" aria-hidden="true" />
+                                )}
+                                <span className="truncate">{libraryLabel}</span>
+                              </span>
                             </td>
                             <td className="hidden sm:table-cell py-2.5 px-2.5 font-mono-tabular whitespace-nowrap">
                               <div
@@ -1111,6 +1302,476 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           )}
 
+          {/* TAB 1B: MUSIKSAMMLUNGEN (ADMIN ONLY) */}
+          {activeTab === 'libraries' && (
+            <div className="space-y-6">
+              <div className="p-4 rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-xs text-[var(--md-on-surface-variant)] leading-relaxed">
+                Musiksammlungen sind rein administrative Speicherbereiche und bleiben für normale Hörer vollständig unsichtbar. Titel können mehreren Sammlungen gleichzeitig angehören oder im Hauptspeicher (Standard) verbleiben. Eingeschränkte Sammlungen machen enthaltene Titel ausschließlich für ausgewählte Nutzer sichtbar.
+              </div>
+
+              {showNewLibraryForm && (
+                <form
+                  onSubmit={handleCreateLibrary}
+                  className="p-6 rounded-2xl border border-[var(--md-outline)] bg-[var(--md-surface-container-low)] space-y-4"
+                >
+                  <h2 className="font-display text-base font-semibold text-[var(--md-on-surface)]">
+                    Neue Musiksammlung anlegen
+                  </h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-1">
+                      <label htmlFor="new-lib-name" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Name der Sammlung *
+                      </label>
+                      <input
+                        id="new-lib-name"
+                        type="text"
+                        required
+                        value={newLibName}
+                        onChange={(e) => setNewLibName(e.target.value)}
+                        placeholder="z. B. Familienarchiv, Vorab-Mixes, Private Aufnahmen"
+                        className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="new-lib-vis" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                        Sichtbarkeit für Nutzer
+                      </label>
+                      <select
+                        id="new-lib-vis"
+                        value={newLibVisibility}
+                        onChange={(e) => setNewLibVisibility(e.target.value as 'all' | 'restricted')}
+                        className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
+                      >
+                        <option value="all">Alle angemeldeten Nutzer</option>
+                        <option value="restricted">Auf bestimmte Nutzer beschränkt</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="new-lib-desc" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                      Interne Beschreibung (optional)
+                    </label>
+                    <input
+                      id="new-lib-desc"
+                      type="text"
+                      value={newLibDesc}
+                      onChange={(e) => setNewLibDesc(e.target.value)}
+                      placeholder="Administrative Notiz zu Zweck oder Inhalten dieser Sammlung"
+                      className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
+                    />
+                  </div>
+
+                  {newLibVisibility === 'restricted' && (
+                    <div className="space-y-2 p-4 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)]">
+                      <p className="text-xs font-medium text-[var(--md-on-surface)]">
+                        Freigegebene Nutzer auswählen (Administratoren haben immer Zugriff):
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {data.users.map((u) => {
+                          const checked = newLibAllowedUserIds.includes(u.id);
+                          return (
+                            <label
+                              key={u.id}
+                              className="flex items-center gap-2.5 p-2.5 rounded-lg bg-[var(--md-surface-container-low)] cursor-pointer text-xs"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  setNewLibAllowedUserIds((prev) =>
+                                    e.target.checked
+                                      ? [...prev, u.id]
+                                      : prev.filter((id) => id !== u.id)
+                                  );
+                                }}
+                                className="accent-[var(--md-primary)]"
+                              />
+                              <span className="truncate font-medium text-[var(--md-on-surface)]">
+                                {u.name}
+                              </span>
+                              <span className="text-[var(--md-on-surface-variant)] ml-auto shrink-0">
+                                {u.role === 'admin' ? 'Admin' : 'Hörer'}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="submit"
+                      className="min-h-[44px] px-5 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium"
+                    >
+                      Sammlung erstellen
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowNewLibraryForm(false)}
+                      className="min-h-[44px] px-4 rounded-full text-sm text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)]"
+                    >
+                      Abbrechen
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="grid grid-cols-1 xl:grid-cols-[320px_1fr] gap-6 items-start">
+                {/* Left Sidebar: Hauptspeicher + Custom Sammlungen */}
+                <div className="rounded-2xl border border-[var(--md-outline)] divide-y divide-[var(--md-outline)] overflow-hidden bg-[var(--md-surface)]">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedLibraryId('__default__')}
+                    className={`w-full flex items-center gap-3 p-3.5 text-left transition-colors ${
+                      selectedLibraryId === '__default__'
+                        ? 'bg-[var(--md-primary-container)]/70'
+                        : 'hover:bg-[var(--md-surface-container-low)]'
+                    }`}
+                  >
+                    <span className="w-10 h-10 rounded-xl bg-[var(--md-surface-container)] flex items-center justify-center shrink-0">
+                      <HardDrive className="w-4 h-4 text-[var(--md-primary-text)]" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-medium text-sm text-[var(--md-on-surface)] truncate">
+                        Hauptspeicher (Standard)
+                      </p>
+                      <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
+                        {defaultStorageSongs.length} Titel · Alle Nutzer
+                      </p>
+                    </div>
+                  </button>
+
+                  {musicLibraries.map((lib) => {
+                    const count = data.songs.filter((s) => s.libraryIds?.includes(lib.id)).length;
+                    const active = selectedLibraryId === lib.id;
+                    return (
+                      <button
+                        key={lib.id}
+                        type="button"
+                        onClick={() => setSelectedLibraryId(lib.id)}
+                        className={`w-full flex items-center gap-3 p-3.5 text-left transition-colors ${
+                          active
+                            ? 'bg-[var(--md-primary-container)]/70'
+                            : 'hover:bg-[var(--md-surface-container-low)]'
+                        }`}
+                      >
+                        <span className="w-10 h-10 rounded-xl bg-[var(--md-surface-container)] flex items-center justify-center shrink-0">
+                          {lib.visibility === 'restricted' ? (
+                            <Lock className="w-4 h-4 text-[var(--md-primary-text)]" />
+                          ) : (
+                            <Globe className="w-4 h-4 text-[var(--md-on-surface-variant)]" />
+                          )}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="font-medium text-sm text-[var(--md-on-surface)] truncate">
+                            {lib.name}
+                          </p>
+                          <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
+                            {count} Titel ·{' '}
+                            {lib.visibility === 'restricted'
+                              ? `Eingeschränkt (${lib.allowedUserIds.length} Nutzer)`
+                              : 'Alle Nutzer'}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Right Detail Panel */}
+                {selectedLibraryId === '__default__' || !activeLibrary ? (
+                  <div className="rounded-2xl border border-[var(--md-outline)] p-6 space-y-5 bg-[var(--md-surface)]">
+                    <div className="flex items-start gap-3">
+                      <span className="w-11 h-11 rounded-xl bg-[var(--md-surface-container-low)] flex items-center justify-center shrink-0">
+                        <HardDrive className="w-5 h-5 text-[var(--md-primary-text)]" />
+                      </span>
+                      <div>
+                        <h2 className="font-display text-lg font-bold text-[var(--md-on-surface)]">
+                          Hauptspeicher (Standard)
+                        </h2>
+                        <p className="text-xs text-[var(--md-on-surface-variant)] mt-0.5">
+                          Alle Titel ohne spezifische Sammlungszuweisung werden hier geführt und stehen standardmäßig jedem angemeldeten Nutzer zur Verfügung.
+                        </p>
+                      </div>
+                    </div>
+
+                    {defaultStorageSongs.length === 0 ? (
+                      <p className="text-sm text-[var(--md-on-surface-variant)] py-8 text-center rounded-xl bg-[var(--md-surface-container-low)]">
+                        Aktuell sind keine Titel im Hauptspeicher (Standard) — entweder gibt es noch keine Uploads oder alle Titel sind speziellen Sammlungen zugeordnet.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-[var(--md-outline)] border border-[var(--md-outline)] rounded-xl">
+                        {defaultStorageSongs.map((song) => {
+                          const alb = albumById.get(song.albumId);
+                          return (
+                            <div
+                              key={song.id}
+                              className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <ArtworkCover
+                                  src={song.coverUrl || alb?.coverUrl}
+                                  alt={song.title}
+                                  accentHue={alb?.accentHue}
+                                  size="xs"
+                                />
+                                <div className="min-w-0">
+                                  <p className="font-medium text-[var(--md-on-surface)] truncate">
+                                    {song.title}
+                                  </p>
+                                  <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
+                                    {song.artist}
+                                    {alb ? ` · ${alb.title}` : ''}
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditSong(song)}
+                                  className="min-h-[34px] px-3 rounded-lg bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container)] text-xs font-medium"
+                                >
+                                  Zuordnen
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onPlaySong(song, defaultStorageSongs)}
+                                  aria-label={`Abspielen: ${song.title}`}
+                                  className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)]"
+                                >
+                                  <Play className="w-4 h-4 fill-current" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="rounded-2xl border border-[var(--md-outline)] p-6 space-y-6 bg-[var(--md-surface)]">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div>
+                        <h2 className="font-display text-xl font-bold text-[var(--md-on-surface)]">
+                          {activeLibrary.name}
+                        </h2>
+                        <p className="text-xs text-[var(--md-on-surface-variant)] mt-0.5">
+                          {activeLibrarySongs.length} zugeordnete Titel ·{' '}
+                          {activeLibrary.visibility === 'restricted'
+                            ? 'Zugriff nur für freigegebene Nutzer & Admins'
+                            : 'Für alle angemeldeten Nutzer sichtbar'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteActiveLibrary()}
+                        className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-full text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Sammlung löschen</span>
+                      </button>
+                    </div>
+
+                    {/* Settings & Access Restrictions Form */}
+                    <form
+                      onSubmit={handleSaveLibrarySettings}
+                      className="p-4 rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] space-y-4"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div className="space-y-1">
+                          <label htmlFor="ed-lib-name" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                            Sammlungsname
+                          </label>
+                          <input
+                            id="ed-lib-name"
+                            type="text"
+                            required
+                            value={libNameDraft}
+                            onChange={(e) => setLibNameDraft(e.target.value)}
+                            className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label htmlFor="ed-lib-vis" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                            Zugriffsberechtigung
+                          </label>
+                          <select
+                            id="ed-lib-vis"
+                            value={libVisibilityDraft}
+                            onChange={(e) => setLibVisibilityDraft(e.target.value as 'all' | 'restricted')}
+                            className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
+                          >
+                            <option value="all">Alle angemeldeten Nutzer</option>
+                            <option value="restricted">Auf bestimmte Nutzer beschränkt</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label htmlFor="ed-lib-desc" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
+                          Interne Beschreibung
+                        </label>
+                        <input
+                          id="ed-lib-desc"
+                          type="text"
+                          value={libDescDraft}
+                          onChange={(e) => setLibDescDraft(e.target.value)}
+                          placeholder="Optionale Notiz für Admins"
+                          className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
+                        />
+                      </div>
+
+                      {libVisibilityDraft === 'restricted' && (
+                        <div className="space-y-2 p-3.5 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)]">
+                          <p className="text-xs font-medium text-[var(--md-on-surface)]">
+                            Zugelassene Nutzer (Hörer ohne Haken sehen Titel dieser Sammlung nicht):
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                            {data.users.map((u) => {
+                              const checked = libAllowedUserIdsDraft.includes(u.id);
+                              return (
+                                <label
+                                  key={u.id}
+                                  className="flex items-center gap-2.5 p-2.5 rounded-lg bg-[var(--md-surface-container-low)] cursor-pointer text-xs"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      setLibAllowedUserIdsDraft((prev) =>
+                                        e.target.checked
+                                          ? [...prev, u.id]
+                                          : prev.filter((id) => id !== u.id)
+                                      );
+                                    }}
+                                    className="accent-[var(--md-primary)]"
+                                  />
+                                  <span className="truncate font-medium text-[var(--md-on-surface)]">
+                                    {u.name}
+                                  </span>
+                                  <span className="text-[var(--md-on-surface-variant)] ml-auto shrink-0">
+                                    {u.role === 'admin' ? 'Admin' : 'Hörer'}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                          {libAllowedUserIdsDraft.filter((id) => userById.get(id)?.role !== 'admin').length === 0 && (
+                            <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                              Hinweis: Aktuell hat kein regulärer Hörer Zugriff. Titel in dieser Sammlung sind nur für Administratoren sichtbar (außer sie liegen zusätzlich in einer offenen Sammlung).
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex justify-end">
+                        <button
+                          type="submit"
+                          className="inline-flex items-center gap-2 min-h-[42px] px-5 rounded-full bg-[var(--md-primary)] text-white text-xs sm:text-sm font-medium"
+                        >
+                          <Save className="w-4 h-4" />
+                          <span>Sammlungs-Einstellungen speichern</span>
+                        </button>
+                      </div>
+                    </form>
+
+                    {/* Songs in this Library + Add Song */}
+                    <div className="space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <h3 className="text-xs font-semibold text-[var(--md-on-surface-variant)]">
+                          Enthaltene Titel ({activeLibrarySongs.length}) — Mehrfachzuordnung möglich
+                        </h3>
+                      </div>
+
+                      {availableSongsForActiveLibrary.length > 0 && (
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <select
+                            value={libAddSongId}
+                            onChange={(e) => setLibAddSongId(e.target.value)}
+                            aria-label="Titel zu dieser Sammlung hinzufügen"
+                            className="flex-1 min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
+                          >
+                            <option value="">Bestehenden Titel hinzufügen...</option>
+                            {availableSongsForActiveLibrary.map((song) => (
+                              <option key={song.id} value={song.id}>
+                                {song.title} — {song.artist}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={!libAddSongId}
+                            onClick={() => void handleAddSongToActiveLibrary(libAddSongId)}
+                            className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 rounded-xl bg-[var(--md-on-surface)] text-[var(--md-canvas)] text-xs sm:text-sm font-medium disabled:opacity-40 whitespace-nowrap"
+                          >
+                            <Plus className="w-4 h-4" />
+                            <span>Hinzufügen</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {activeLibrarySongs.length === 0 ? (
+                        <p className="text-sm text-[var(--md-on-surface-variant)] py-6 text-center rounded-xl bg-[var(--md-surface-container-low)]">
+                          Noch keine Titel in dieser Sammlung. Wähle oben einen bestehenden Titel aus oder lade im Upload-Dialog direkt in diese Sammlung hoch.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-[var(--md-outline)] border border-[var(--md-outline)] rounded-xl">
+                          {activeLibrarySongs.map((song) => {
+                            const alb = albumById.get(song.albumId);
+                            const otherLibCount = (song.libraryIds ?? []).filter((id) => id !== activeLibrary.id).length;
+                            return (
+                              <div
+                                key={song.id}
+                                className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm"
+                              >
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <ArtworkCover
+                                    src={song.coverUrl || alb?.coverUrl}
+                                    alt={song.title}
+                                    accentHue={alb?.accentHue}
+                                    size="xs"
+                                  />
+                                  <div className="min-w-0">
+                                    <p className="font-medium text-[var(--md-on-surface)] truncate">
+                                      {song.title}
+                                    </p>
+                                    <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
+                                      {song.artist}
+                                      {otherLibCount > 0 ? ` · +${otherLibCount} weitere Sammlung(en)` : ''}
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => onPlaySong(song, activeLibrarySongs)}
+                                    aria-label={`Abspielen: ${song.title}`}
+                                    className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)]"
+                                  >
+                                    <Play className="w-4 h-4 fill-current" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleRemoveSongFromActiveLibrary(song.id)}
+                                    className="min-h-[34px] px-3 rounded-lg bg-[var(--md-surface-container-low)] hover:bg-red-500/10 hover:text-red-600 text-xs font-medium"
+                                  >
+                                    Entfernen
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* TAB 5: SONG REQUESTS OVERVIEW */}
           {activeTab === 'requests' && (
             <div className="space-y-4">
@@ -1119,7 +1780,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   type="search"
                   value={requestSearch}
                   onChange={(e) => setRequestSearch(e.target.value)}
-                  placeholder="Titel, Interpret, Genre oder Nutzer suchen..."
+                  placeholder="Titel, Interpret oder Nutzer suchen..."
                   aria-label="Song-Anfragen filtern"
                   className="w-full md:max-w-sm min-h-[44px] px-4 rounded-full bg-[var(--md-surface-container)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
                 />
@@ -1221,7 +1882,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 {requester?.name ?? 'Unbekannt'}
                               </p>
                               <p className="font-mono-tabular mt-0.5">
-                                {reqItem.genre || '—'} · {formattedDate}
+                                {formattedDate}
                               </p>
                             </td>
                             <td className="hidden sm:table-cell py-3 px-3 text-xs whitespace-nowrap">
@@ -1324,7 +1985,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <h2 className="font-display text-base font-semibold text-[var(--md-on-surface)]">
                     Neues Album konfigurieren
                   </h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div className="space-y-1">
                       <label htmlFor="alb-title" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
                         Albumtitel
@@ -1348,18 +2009,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         value={newAlbArtist}
                         onChange={(e) => setNewAlbArtist(e.target.value)}
                         placeholder="Künstlername"
-                        className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label htmlFor="alb-genre" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                        Genre
-                      </label>
-                      <input
-                        id="alb-genre"
-                        type="text"
-                        value={newAlbGenre}
-                        onChange={(e) => setNewAlbGenre(e.target.value)}
                         className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
                       />
                     </div>
@@ -1493,7 +2142,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               {activeAlbum.title}
                             </h2>
                             <p className="text-sm text-[var(--md-on-surface-variant)]">
-                              {activeAlbum.artist} · {activeAlbum.genre} · {activeAlbum.releaseYear}
+                              {activeAlbum.artist} · {activeAlbum.releaseYear}
                             </p>
                           </div>
                         </div>
@@ -1716,7 +2365,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <h2 className="font-display text-base font-semibold text-[var(--md-on-surface)]">
                     Neues Nutzerkonto anlegen
                   </h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                     <div className="space-y-1">
                       <label htmlFor="new-user-name" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
                         Name
@@ -1774,18 +2423,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         <option value="listener">Hörer</option>
                         <option value="admin">Administrator</option>
                       </select>
-                    </div>
-                    <div className="space-y-1">
-                      <label htmlFor="new-user-genres" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                        Start-Genres
-                      </label>
-                      <input
-                        id="new-user-genres"
-                        type="text"
-                        value={newUserGenres}
-                        onChange={(e) => setNewUserGenres(e.target.value)}
-                        className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm"
-                      />
                     </div>
                   </div>
                   <div className="flex items-center gap-3">
@@ -1847,7 +2484,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <th className="py-3 px-4">Nutzer</th>
                       <th className="py-3 px-3">Rolle</th>
                       <th className="py-3 px-3">Status</th>
-                      <th className="py-3 px-3">Geschmacksprofil</th>
+                      <th className="py-3 px-3">Sammlungszugriff</th>
                       <th className="py-3 px-3 text-right">Favoriten</th>
                       <th className="py-3 px-3 text-right">Plays</th>
                       <th className="py-3 px-4 text-right">Verwaltung</th>
@@ -1855,8 +2492,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </thead>
                   <tbody className="divide-y divide-[var(--md-outline)]">
                     {filteredUsers.map((user) => {
-                      const taste = computeTasteProfile(user, data.songs, data.collections);
                       const isSelf = user.id === currentActorId;
+                      const favoriteCount = (user.favoriteSongIds ?? []).length;
+                      const totalPlays = (user.playHistory ?? []).reduce((sum, entry) => sum + entry.count, 0);
+                      const grantedRestrictedLibs = musicLibraries.filter(
+                        (lib) => lib.visibility === 'restricted' && lib.allowedUserIds.includes(user.id)
+                      );
+                      const accessSummary =
+                        user.role === 'admin'
+                          ? 'Vollzugriff (Alle Sammlungen)'
+                          : grantedRestrictedLibs.length > 0
+                            ? `Standard & ${grantedRestrictedLibs.map((l) => l.name).join(', ')}`
+                            : 'Standard & offene Sammlungen';
                       return (
                         <tr
                           key={user.id}
@@ -1888,14 +2535,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               {user.status === 'active' ? 'Aktiv' : 'Deaktiviert'}
                             </span>
                           </td>
-                          <td className="py-3 px-3 text-xs text-[var(--md-on-surface-variant)]">
-                            {taste.topGenres.slice(0, 2).map((g) => g.genre).join(' · ') || '—'}
+                          <td className="py-3 px-3 text-xs text-[var(--md-on-surface-variant)] max-w-[220px] truncate">
+                            {accessSummary}
                           </td>
                           <td className="py-3 px-3 text-right font-mono-tabular text-xs">
-                            {taste.favoriteCount}
+                            {favoriteCount}
                           </td>
                           <td className="py-3 px-3 text-right font-mono-tabular text-xs">
-                            {taste.totalPlays}
+                            {totalPlays}
                           </td>
                           <td className="py-3 px-4 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-2">
@@ -2264,7 +2911,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   Neuen Titel hochladen
                 </h2>
                 <p className="text-xs text-[var(--md-on-surface-variant)] mt-0.5">
-                  Titel, Interpret, Album, Genre, Cover und Songtext werden automatisch aus Datei-Tags oder .lrc übernommen.
+                  Titel, Interpret, Album, Cover und Songtext werden automatisch aus Datei-Tags oder .lrc übernommen.
                 </p>
                 {uploadRequestId && (
                   <p className="text-xs text-[var(--md-primary-text)] mt-0.5">
@@ -2366,9 +3013,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     {uploadExtractedTags.album && (
                       <span className="truncate">Album: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.album}</strong></span>
                     )}
-                    {uploadExtractedTags.genre && (
-                      <span className="truncate">Genre: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.genre}</strong></span>
-                    )}
                     {uploadExtractedTags.musicalKey && (
                       <span>Tonart: <strong className="text-[var(--md-on-surface)]">{uploadExtractedTags.musicalKey}</strong></span>
                     )}
@@ -2389,6 +3033,59 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               </div>
             )}
+
+            {/* Admin-only Musiksammlung Selector */}
+            <div className="p-4 rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-[var(--md-on-surface)]">
+                  Musiksammlung (nur für Admins sichtbar)
+                </p>
+                <span className="text-[11px] text-[var(--md-on-surface-variant)]">
+                  Mehrfachauswahl möglich
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setUploadLibraryIds([])}
+                  className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-full text-xs font-medium transition-colors ${
+                    uploadLibraryIds.length === 0
+                      ? 'bg-[var(--md-primary)] text-white'
+                      : 'bg-[var(--md-surface)] border border-[var(--md-outline)] text-[var(--md-on-surface-variant)]'
+                  }`}
+                >
+                  <HardDrive className="w-3.5 h-3.5" />
+                  <span>Hauptspeicher (Standard)</span>
+                </button>
+                {musicLibraries.map((lib) => {
+                  const selected = uploadLibraryIds.includes(lib.id);
+                  return (
+                    <button
+                      key={lib.id}
+                      type="button"
+                      onClick={() =>
+                        setUploadLibraryIds((prev) =>
+                          prev.includes(lib.id)
+                            ? prev.filter((id) => id !== lib.id)
+                            : [...prev, lib.id]
+                        )
+                      }
+                      className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-full text-xs font-medium transition-colors ${
+                        selected
+                          ? 'bg-[var(--md-primary)] text-white'
+                          : 'bg-[var(--md-surface)] border border-[var(--md-outline)] text-[var(--md-on-surface)]'
+                      }`}
+                    >
+                      {lib.visibility === 'restricted' && <Lock className="w-3 h-3" />}
+                      <span>{lib.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-[var(--md-on-surface-variant)]">
+                Ohne Auswahl bleibt der Titel auf dem Hauptspeicher (Standard) und ist für alle Nutzer sichtbar.
+              </p>
+            </div>
 
             {/* Collapsible Optional Manual Metadata Menu */}
             <div className="rounded-2xl border border-[var(--md-outline)] overflow-hidden">
@@ -2470,32 +3167,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         value={uploadAlbumTitle}
                         onChange={(e) => setUploadAlbumTitle(e.target.value)}
                         placeholder={uploadExtractedTags?.album || 'z. B. EP-Titel'}
-                        className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label htmlFor="up-genre" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                        Genre (optional)
-                      </label>
-                      <input
-                        id="up-genre"
-                        type="text"
-                        value={uploadGenre}
-                        onChange={(e) => setUploadGenre(e.target.value)}
-                        placeholder={uploadExtractedTags?.genre || 'Wird aus Tag gelesen'}
-                        className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label htmlFor="up-moods" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                        Stimmungen (optional, kommagetrennt)
-                      </label>
-                      <input
-                        id="up-moods"
-                        type="text"
-                        value={uploadMoods}
-                        onChange={(e) => setUploadMoods(e.target.value)}
-                        placeholder="z. B. Ruhig, Fokus"
                         className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
                       />
                     </div>
@@ -2587,7 +3258,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         >
           <form
             onSubmit={handleSaveSongEdit}
-            className="w-full max-w-lg glass-panel rounded-3xl p-6 space-y-4 shadow-2xl border border-[var(--md-outline)]"
+            className="w-full max-w-lg glass-panel rounded-3xl p-6 space-y-4 shadow-2xl border border-[var(--md-outline)] max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <h2 id="edit-song-title" className="font-display text-lg font-semibold">
@@ -2647,18 +3318,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </select>
               </div>
               <div className="space-y-1">
-                <label htmlFor="ed-genre" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                  Genre
-                </label>
-                <input
-                  id="ed-genre"
-                  type="text"
-                  value={editGenre}
-                  onChange={(e) => setEditGenre(e.target.value)}
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
-                />
-              </div>
-              <div className="space-y-1">
                 <label htmlFor="ed-key" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
                   Tonart
                 </label>
@@ -2672,17 +3331,48 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             </div>
 
-            <div className="space-y-1">
-              <label htmlFor="ed-moods" className="block text-xs font-medium text-[var(--md-on-surface-variant)]">
-                Stimmungen
-              </label>
-              <input
-                id="ed-moods"
-                type="text"
-                value={editMoods}
-                onChange={(e) => setEditMoods(e.target.value)}
-                className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
-              />
+            <div className="space-y-2 p-3.5 rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)]">
+              <p className="text-xs font-medium text-[var(--md-on-surface)]">
+                Musiksammlungen (nur für Admins sichtbar)
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditLibraryIds([])}
+                  className={`inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-full text-xs font-medium transition-colors ${
+                    editLibraryIds.length === 0
+                      ? 'bg-[var(--md-primary)] text-white'
+                      : 'bg-[var(--md-surface)] border border-[var(--md-outline)] text-[var(--md-on-surface-variant)]'
+                  }`}
+                >
+                  <HardDrive className="w-3.5 h-3.5" />
+                  <span>Hauptspeicher (Standard)</span>
+                </button>
+                {musicLibraries.map((lib) => {
+                  const selected = editLibraryIds.includes(lib.id);
+                  return (
+                    <button
+                      key={lib.id}
+                      type="button"
+                      onClick={() =>
+                        setEditLibraryIds((prev) =>
+                          prev.includes(lib.id)
+                            ? prev.filter((id) => id !== lib.id)
+                            : [...prev, lib.id]
+                        )
+                      }
+                      className={`inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-full text-xs font-medium transition-colors ${
+                        selected
+                          ? 'bg-[var(--md-primary)] text-white'
+                          : 'bg-[var(--md-surface)] border border-[var(--md-outline)] text-[var(--md-on-surface)]'
+                      }`}
+                    >
+                      {lib.visibility === 'restricted' && <Lock className="w-3 h-3" />}
+                      <span>{lib.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="flex items-center justify-end gap-3 pt-2">

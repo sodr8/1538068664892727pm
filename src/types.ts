@@ -8,13 +8,23 @@ export interface PlayHistoryEntry {
   count: number;
 }
 
+export interface UserSettings {
+  theme: 'dark' | 'light';
+  autoplay: boolean;
+  defaultVolume: number; // 0.05 .. 1.0
+  defaultShuffle: boolean;
+  defaultRepeat: boolean;
+  compactMode: boolean;
+  showAudioSpecs: boolean;
+}
+
 export interface User {
   id: string;
   name: string;
   email: string;
   role: UserRole;
   status: UserStatus;
-  preferredGenres: string[];
+  settings?: UserSettings;
   favoriteSongIds: string[];
   playHistory: PlayHistoryEntry[];
   createdAt: string;
@@ -25,11 +35,20 @@ export interface Album {
   title: string;
   artist: string;
   releaseYear: number;
-  genre: string;
   coverUrl: string;
   accentHue: string;
   description: string;
   trackOrder: string[];
+}
+
+export interface MusicLibrary {
+  id: string;
+  name: string;
+  description: string;
+  visibility: 'all' | 'restricted';
+  allowedUserIds: string[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface Song {
@@ -38,8 +57,6 @@ export interface Song {
   artist: string;
   albumId: string;
   trackNumber: number;
-  genre: string;
-  moods: string[];
   musicalKey: string;
   durationSec: number;
   audioUrl: string;
@@ -52,6 +69,8 @@ export interface Song {
   playCount: number;
   uploadedBy: string;
   createdAt: string;
+  /** Admin-only logical partition IDs; empty/omitted means Hauptspeicher (Standard) */
+  libraryIds?: string[];
 }
 
 export interface Collection {
@@ -72,31 +91,12 @@ export interface SongRequest {
   title: string;
   artist: string;
   albumHint: string;
-  genre: string;
   referenceUrl: string;
   note: string;
   status: SongRequestStatus;
   adminNote: string;
   createdAt: string;
   updatedAt: string;
-}
-
-export interface PersonalizedPlaylist {
-  id: string;
-  title: string;
-  subtitle: string;
-  reason: string;
-  matchScore: number;
-  dominantGenres: string[];
-  songIds: string[];
-  coverUrl: string;
-}
-
-export interface TasteProfile {
-  topGenres: { genre: string; weight: number }[];
-  topMoods: { mood: string; weight: number }[];
-  favoriteCount: number;
-  totalPlays: number;
 }
 
 export interface BootstrapPayload {
@@ -108,8 +108,8 @@ export interface BootstrapPayload {
   songs: Song[];
   collections: Collection[];
   songRequests: SongRequest[];
-  personalizedPlaylists: PersonalizedPlaylist[];
-  tasteProfile: TasteProfile;
+  /** Only populated for admin users; never exposed to listeners */
+  musicLibraries?: MusicLibrary[];
 }
 
 export interface AuthSessionResponse {
@@ -187,4 +187,3 @@ export interface SystemUpdateApplyResponse {
   backupAvailable: boolean;
   message: string;
 }
-

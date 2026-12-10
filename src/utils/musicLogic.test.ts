@@ -2,8 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { formatDuration, formatLrcTimestamp, formatTotalRuntime } from './format';
 import { getActiveLyricIndex, parseLyrics } from './lyrics';
-import { computeTasteProfile, generatePersonalizedPlaylists } from './recommendations';
-import type { Album, Collection, Song, User } from '../types';
+import {
+  canUserAccessMediaFilename,
+  canUserAccessSong,
+  DEFAULT_USER_SETTINGS,
+  filterAlbumsForUser,
+  filterSongsForUser,
+  normalizeUserSettings,
+} from '../server/musicLibraries';
+import type { Album, MusicLibrary, Song, User } from '../types';
 
 const sampleAlbums: Album[] = [
   {
@@ -11,8 +18,7 @@ const sampleAlbums: Album[] = [
     title: 'Nachtschicht',
     artist: 'Klara Vogt',
     releaseYear: 2025,
-    genre: 'Ambient',
-    coverUrl: '/cover1.jpg',
+    coverUrl: '/media/alb1-cover.jpg',
     accentHue: '#C83E2B',
     description: 'Ambient studies',
     trackOrder: ['s-1', 's-2'],
@@ -22,11 +28,50 @@ const sampleAlbums: Album[] = [
     title: 'Analog Herz',
     artist: 'Milo Brenner',
     releaseYear: 2026,
-    genre: 'Electronic',
-    coverUrl: '/cover2.jpg',
+    coverUrl: '/media/alb2-cover.jpg',
     accentHue: '#385A7C',
     description: 'Synth works',
     trackOrder: ['s-3', 's-4'],
+  },
+  {
+    id: 'alb-empty',
+    title: 'Leeres Studioalbum',
+    artist: 'Studio Nord',
+    releaseYear: 2026,
+    coverUrl: '/cover-empty.jpg',
+    accentHue: '#556677',
+    description: 'Noch ohne Titel',
+    trackOrder: [],
+  },
+];
+
+const sampleLibraries: MusicLibrary[] = [
+  {
+    id: 'lib-open',
+    name: 'Offenes Archiv',
+    description: 'Für alle Hörer freigegeben',
+    visibility: 'all',
+    allowedUserIds: [],
+    createdAt: '2026-01-01T10:00:00Z',
+    updatedAt: '2026-01-01T10:00:00Z',
+  },
+  {
+    id: 'lib-vip',
+    name: 'Exklusiv',
+    description: 'Nur für Testnutzer 1',
+    visibility: 'restricted',
+    allowedUserIds: ['u-listener-1'],
+    createdAt: '2026-01-01T10:00:00Z',
+    updatedAt: '2026-01-01T10:00:00Z',
+  },
+  {
+    id: 'lib-admin-only',
+    name: 'Nur Admin',
+    description: 'Kein Hörer freigeschaltet',
+    visibility: 'restricted',
+    allowedUserIds: [],
+    createdAt: '2026-01-01T10:00:00Z',
+    updatedAt: '2026-01-01T10:00:00Z',
   },
 ];
 
@@ -37,8 +82,6 @@ const sampleSongs: Song[] = [
     artist: 'Klara Vogt',
     albumId: 'alb-1',
     trackNumber: 1,
-    genre: 'Ambient',
-    moods: ['Ruhig', 'Fokus'],
     musicalKey: 'C Minor',
     durationSec: 195,
     audioUrl: '/media/s1.wav',
@@ -47,6 +90,7 @@ const sampleSongs: Song[] = [
     playCount: 14,
     uploadedBy: 'u-admin',
     createdAt: '2026-01-01T10:00:00Z',
+    libraryIds: [], // Hauptspeicher (Standard)
   },
   {
     id: 's-2',
@@ -54,16 +98,16 @@ const sampleSongs: Song[] = [
     artist: 'Klara Vogt',
     albumId: 'alb-1',
     trackNumber: 2,
-    genre: 'Ambient',
-    moods: ['Warm', 'Atmosphärisch'],
     musicalKey: 'F Major',
     durationSec: 210,
     audioUrl: '/media/s2.wav',
+    coverUrl: '/media/s2-cover.jpg',
     lyrics: 'Plain text lyric line',
     explicit: false,
     playCount: 9,
     uploadedBy: 'u-admin',
     createdAt: '2026-01-02T10:00:00Z',
+    libraryIds: ['lib-vip'], // Restricted to u-listener-1
   },
   {
     id: 's-3',
@@ -71,8 +115,6 @@ const sampleSongs: Song[] = [
     artist: 'Milo Brenner',
     albumId: 'alb-2',
     trackNumber: 1,
-    genre: 'Electronic',
-    moods: ['Treibend', 'Nachtaktiv'],
     musicalKey: 'A Minor',
     durationSec: 230,
     audioUrl: '/media/s3.wav',
@@ -81,6 +123,7 @@ const sampleSongs: Song[] = [
     playCount: 22,
     uploadedBy: 'u-admin',
     createdAt: '2026-01-03T10:00:00Z',
+    libraryIds: ['lib-vip', 'lib-open'], // Multi-library: accessible via lib-open too
   },
   {
     id: 's-4',
@@ -88,8 +131,6 @@ const sampleSongs: Song[] = [
     artist: 'Milo Brenner',
     albumId: 'alb-2',
     trackNumber: 2,
-    genre: 'Electronic',
-    moods: ['Energetisch', 'Groove'],
     musicalKey: 'D Minor',
     durationSec: 185,
     audioUrl: '/media/s4.wav',
@@ -98,33 +139,61 @@ const sampleSongs: Song[] = [
     playCount: 6,
     uploadedBy: 'u-admin',
     createdAt: '2026-01-04T10:00:00Z',
+    libraryIds: ['lib-admin-only'], // Only admin
+  },
+  {
+    id: 's-deleted-lib',
+    title: 'Verwaiste Sammlung',
+    artist: 'Klara Vogt',
+    albumId: '',
+    trackNumber: 1,
+    musicalKey: '',
+    durationSec: 120,
+    audioUrl: '/media/s-orphan.wav',
+    lyrics: '',
+    explicit: false,
+    playCount: 0,
+    uploadedBy: 'u-admin',
+    createdAt: '2026-01-05T10:00:00Z',
+    libraryIds: ['lib-nonexistent'],
   },
 ];
 
-const sampleUser: User = {
-  id: 'u-listener',
-  name: 'Testnutzer',
-  email: 'testnutzer@pizzaschleppa.local',
+const adminUser: User = {
+  id: 'u-admin',
+  name: 'Admin',
+  email: 'admin@pizzaschleppa.local',
+  role: 'admin',
+  status: 'active',
+  settings: DEFAULT_USER_SETTINGS,
+  favoriteSongIds: [],
+  playHistory: [],
+  createdAt: '2026-01-01T09:00:00Z',
+};
+
+const listener1: User = {
+  id: 'u-listener-1',
+  name: 'Hörer Eins',
+  email: 'eins@pizzaschleppa.local',
   role: 'listener',
   status: 'active',
-  preferredGenres: ['Ambient'],
+  settings: DEFAULT_USER_SETTINGS,
   favoriteSongIds: ['s-1'],
   playHistory: [{ songId: 's-1', playedAt: '2026-02-01T10:00:00Z', count: 5 }],
   createdAt: '2026-01-01T09:00:00Z',
 };
 
-const sampleCollections: Collection[] = [
-  {
-    id: 'col-1',
-    ownerId: 'u-listener',
-    name: 'Abendruhe',
-    description: 'Private Fokusliste',
-    isPrivate: true,
-    songIds: ['s-1', 's-2'],
-    createdAt: '2026-01-15T12:00:00Z',
-    updatedAt: '2026-01-15T12:00:00Z',
-  },
-];
+const listener2: User = {
+  id: 'u-listener-2',
+  name: 'Hörer Zwei',
+  email: 'zwei@pizzaschleppa.local',
+  role: 'listener',
+  status: 'active',
+  settings: DEFAULT_USER_SETTINGS,
+  favoriteSongIds: [],
+  playHistory: [],
+  createdAt: '2026-01-02T09:00:00Z',
+};
 
 test('format utilities format durations, runtimes, and LRC timestamps accurately', () => {
   assert.equal(formatDuration(0), '0:00');
@@ -148,28 +217,138 @@ test('LRC parser detects synced timestamps, strips UTF-8 BOM, ignores meta heade
   assert.equal(plain.lines.length, 2);
 });
 
-test('taste profile and personalized playlists prioritize user affinities and exclude favorites from discovery', () => {
-  const profile = computeTasteProfile(sampleUser, sampleSongs, sampleCollections);
-  assert.equal(profile.topGenres[0].genre, 'Ambient');
-  assert.equal(profile.favoriteCount, 1);
-  assert.equal(profile.totalPlays, 5);
+test('user settings normalization clamps volume and preserves partial updates', () => {
+  const normalized = normalizeUserSettings({
+    theme: 'light',
+    autoplay: false,
+    defaultVolume: 2.5,
+    compactMode: true,
+  });
+  assert.equal(normalized.theme, 'light');
+  assert.equal(normalized.autoplay, false);
+  assert.equal(normalized.defaultVolume, 1);
+  assert.equal(normalized.compactMode, true);
+  assert.equal(normalized.showAudioSpecs, true);
 
-  const playlists = generatePersonalizedPlaylists(
-    sampleUser,
-    sampleSongs,
-    sampleAlbums,
-    sampleCollections
+  const minVol = normalizeUserSettings({ defaultVolume: -1 }, normalized);
+  assert.equal(minVol.defaultVolume, 0.05);
+  assert.equal(minVol.theme, 'light');
+  assert.equal(minVol.compactMode, true);
+});
+
+test('Musiksammlungen enforce access restrictions, multi-library membership, and hide libraryIds from listeners', () => {
+  // Admin sees all songs with cleaned libraryIds
+  const adminSongs = filterSongsForUser(adminUser, sampleSongs, sampleLibraries, true);
+  assert.equal(adminSongs.length, 5);
+  assert.deepEqual(adminSongs.find((s) => s.id === 's-3')?.libraryIds, ['lib-vip', 'lib-open']);
+  assert.deepEqual(adminSongs.find((s) => s.id === 's-deleted-lib')?.libraryIds, []);
+
+  // Listener 1 sees s-1 (Hauptspeicher), s-2 (lib-vip), s-3 (lib-vip + lib-open), s-deleted-lib (deleted lib fallback), NOT s-4 (lib-admin-only)
+  const l1Songs = filterSongsForUser(listener1, sampleSongs, sampleLibraries, false);
+  assert.deepEqual(
+    l1Songs.map((s) => s.id),
+    ['s-1', 's-2', 's-3', 's-deleted-lib']
   );
-  assert.equal(playlists.length, 4);
-  assert.equal(playlists[0].title, 'Dein Tagesmix');
-  assert.ok(['s-1', 's-2'].includes(playlists[0].songIds[0]));
+  for (const s of l1Songs) {
+    assert.equal('libraryIds' in s, false);
+  }
 
-  const discovery = playlists.find((p) => p.id.startsWith('mix-discovery-'));
-  assert.ok(discovery);
-  assert.equal(discovery.songIds.includes('s-1'), false);
+  // Listener 2 sees s-1 (Hauptspeicher), s-3 (also in lib-open!), s-deleted-lib; NOT s-2 or s-4
+  const l2Songs = filterSongsForUser(listener2, sampleSongs, sampleLibraries, false);
+  assert.deepEqual(
+    l2Songs.map((s) => s.id),
+    ['s-1', 's-3', 's-deleted-lib']
+  );
 
-  const covers = new Set(playlists.map((p) => p.coverUrl));
-  assert.equal(covers.size >= 2, true);
+  // Restricted-only album hides if all its tracks are blocked
+  const exclusiveAlbum: Album = {
+    id: 'alb-secret',
+    title: 'Geheim',
+    artist: 'Admin',
+    releaseYear: 2026,
+    coverUrl: '/media/secret-cover.jpg',
+    accentHue: '#222222',
+    description: '',
+    trackOrder: ['s-secret'],
+  };
+  const exclusiveSong: Song = {
+    id: 's-secret',
+    title: 'Geheimtrack',
+    artist: 'Admin',
+    albumId: 'alb-secret',
+    trackNumber: 1,
+    musicalKey: 'E Minor',
+    durationSec: 150,
+    audioUrl: '/media/s-secret.wav',
+    lyrics: '',
+    explicit: false,
+    playCount: 0,
+    uploadedBy: 'u-admin',
+    createdAt: '2026-01-06T10:00:00Z',
+    libraryIds: ['lib-admin-only'],
+  };
+  const allSongsWithSecret = [...sampleSongs, exclusiveSong];
+  const visibleAlbumsL2 = filterAlbumsForUser(
+    listener2,
+    [...sampleAlbums, exclusiveAlbum],
+    allSongsWithSecret,
+    sampleLibraries
+  );
+  assert.equal(visibleAlbumsL2.some((a) => a.id === 'alb-secret'), false);
+  assert.equal(visibleAlbumsL2.some((a) => a.id === 'alb-empty'), true);
+  assert.deepEqual(visibleAlbumsL2.find((a) => a.id === 'alb-1')?.trackOrder, ['s-1']);
+  assert.deepEqual(visibleAlbumsL2.find((a) => a.id === 'alb-2')?.trackOrder, ['s-3']);
+
+  // Media authorization checks both audioUrl and coverUrl
+  assert.equal(
+    canUserAccessMediaFilename(listener2, 's2.wav', {
+      songs: allSongsWithSecret,
+      albums: sampleAlbums,
+      musicLibraries: sampleLibraries,
+    }),
+    false
+  );
+  assert.equal(
+    canUserAccessMediaFilename(listener2, 's2-cover.jpg', {
+      songs: allSongsWithSecret,
+      albums: sampleAlbums,
+      musicLibraries: sampleLibraries,
+    }),
+    false
+  );
+  assert.equal(
+    canUserAccessMediaFilename(listener1, 's2.wav', {
+      songs: allSongsWithSecret,
+      albums: sampleAlbums,
+      musicLibraries: sampleLibraries,
+    }),
+    true
+  );
+  assert.equal(
+    canUserAccessMediaFilename(listener2, 's4.wav', {
+      songs: allSongsWithSecret,
+      albums: [...sampleAlbums, exclusiveAlbum],
+      musicLibraries: sampleLibraries,
+    }),
+    false
+  );
+  assert.equal(
+    canUserAccessMediaFilename(listener2, 'secret-cover.jpg', {
+      songs: allSongsWithSecret,
+      albums: [...sampleAlbums, exclusiveAlbum],
+      musicLibraries: sampleLibraries,
+    }),
+    false
+  );
+  assert.equal(
+    canUserAccessMediaFilename(adminUser, 's4.wav', {
+      songs: allSongsWithSecret,
+      albums: [...sampleAlbums, exclusiveAlbum],
+      musicLibraries: sampleLibraries,
+    }),
+    true
+  );
+  assert.equal(canUserAccessSong(listener2, { libraryIds: ['lib-admin-only'] }, sampleLibraries), false);
 });
 
 import {
@@ -194,7 +373,6 @@ test('song request helpers validate, sort by priority, and format status labels'
       title: 'Alt',
       artist: 'A',
       albumHint: '',
-      genre: 'Indie',
       referenceUrl: '',
       note: '',
       status: 'uploaded',
@@ -209,7 +387,6 @@ test('song request helpers validate, sort by priority, and format status labels'
       title: 'Neu',
       artist: 'B',
       albumHint: '',
-      genre: 'Ambient',
       referenceUrl: '',
       note: '',
       status: 'pending',
@@ -617,9 +794,11 @@ test('auth hashing, session signing, and clean seeding produce admin only with z
   assert.equal(dbState.users[0].id, 'u-admin');
   assert.equal(dbState.users[0].role, 'admin');
   assert.equal(dbState.users[0].name, 'root-admin');
+  assert.equal(dbState.users[0].settings?.autoplay, true);
   assert.equal(dbState.albums.length, 0);
   assert.equal(dbState.songs.length, 0);
   assert.equal(dbState.collections.length, 0);
+  assert.equal(dbState.musicLibraries.length, 0);
   assert.equal(dbState.songRequests.length, 0);
 
   const publicAdmin = sanitizeUser(dbState.users[0]);

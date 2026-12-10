@@ -13,7 +13,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import type { Album, Collection, Song, SongRequest, SongRequestStatus, TasteProfile } from '../types';
+import type { Album, Collection, Song, SongRequest, SongRequestStatus } from '../types';
 import { formatTotalRuntime } from '../utils/format';
 import { getSongRequestStatusLabel } from '../utils/songRequests';
 import { ArtworkCover } from './ArtworkCover';
@@ -33,7 +33,9 @@ interface CollectionsViewProps {
   albums: Album[];
   songRequests: SongRequest[];
   favoriteSongIds: string[];
-  tasteProfile: TasteProfile;
+  totalPlays: number;
+  compactMode?: boolean;
+  showAudioSpecs?: boolean;
   currentSongId: string | null;
   isPlaying: boolean;
   selectedCollectionId: string | null;
@@ -59,7 +61,9 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
   albums,
   songRequests,
   favoriteSongIds,
-  tasteProfile,
+  totalPlays,
+  compactMode = false,
+  showAudioSpecs = true,
   currentSongId,
   isPlaying,
   selectedCollectionId,
@@ -207,6 +211,8 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                     song={song}
                     album={albumById.get(song.albumId)}
                     index={idx}
+                    compact={compactMode}
+                    showAudioSpecs={showAudioSpecs}
                     isCurrent={currentSongId === song.id}
                     isPlaying={isPlaying}
                     isFavorite={true}
@@ -344,6 +350,8 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                     song={song}
                     album={albumById.get(song.albumId)}
                     index={idx}
+                    compact={compactMode}
+                    showAudioSpecs={showAudioSpecs}
                     isCurrent={currentSongId === song.id}
                     isPlaying={isPlaying}
                     isFavorite={favoriteSet.has(song.id)}
@@ -369,7 +377,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
             Playlists & Favoriten
           </h1>
           <p className="text-sm text-[var(--md-on-surface-variant)]">
-            Organisiere deine favorisierten Titel in privaten Playlists. Jede Auswahl verfeinert deine Tagesmixe.
+            Organisiere deine favorisierten Titel in privaten Playlists.
           </p>
         </div>
 
@@ -445,7 +453,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
         </form>
       )}
 
-      {/* Taste Summary Strip */}
+      {/* Library Summary Strip */}
       <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <button
           type="button"
@@ -454,7 +462,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
         >
           <p className="text-xs text-[var(--md-on-surface-variant)]">Favoriten</p>
           <p className="font-display font-mono-tabular text-2xl font-bold text-[var(--md-on-surface)] mt-1">
-            {tasteProfile.favoriteCount}
+            {favoriteSongs.length}
           </p>
         </button>
         <div className="p-4 rounded-lg bg-[var(--md-surface-container-low)]">
@@ -464,9 +472,9 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
           </p>
         </div>
         <div className="p-4 rounded-lg bg-[var(--md-surface-container-low)]">
-          <p className="text-xs text-[var(--md-on-surface-variant)]">Hauptgenre</p>
-          <p className="font-display text-lg font-semibold text-[var(--md-on-surface)] mt-1.5 truncate">
-            {tasteProfile.topGenres[0]?.genre ?? 'Offen'}
+          <p className="text-xs text-[var(--md-on-surface-variant)]">Wiedergaben</p>
+          <p className="font-display font-mono-tabular text-2xl font-bold text-[var(--md-on-surface)] mt-1">
+            {totalPlays}
           </p>
         </div>
       </section>
@@ -567,6 +575,8 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                 song={song}
                 album={albumById.get(song.albumId)}
                 index={idx}
+                compact={compactMode}
+                showAudioSpecs={showAudioSpecs}
                 isCurrent={currentSongId === song.id}
                 isPlaying={isPlaying}
                 isFavorite={true}
@@ -618,10 +628,11 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                     <p className="font-medium text-sm text-[var(--md-on-surface)] truncate">
                       {req.title} · {req.artist}
                     </p>
-                    <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
-                      {req.genre}
-                      {req.albumHint ? ` · ${req.albumHint}` : ''}
-                    </p>
+                    {req.albumHint && (
+                      <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
+                        {req.albumHint}
+                      </p>
+                    )}
                     <p className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--md-on-surface)] pt-0.5">
                       <StatusIcon
                         className={`w-3.5 h-3.5 shrink-0 ${

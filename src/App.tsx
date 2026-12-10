@@ -17,7 +17,7 @@ import {
   User as UserIcon,
   X,
 } from 'lucide-react';
-import type { BootstrapPayload, Collection, PersonalizedPlaylist, Song } from './types';
+import type { BootstrapPayload, Collection, Song, UserSettings } from './types';
 import * as api from './api/client';
 import { BrandMark } from './components/BrandMark';
 import { ArtworkCover } from './components/ArtworkCover';
@@ -39,7 +39,6 @@ type SidebarLibraryFilter = 'collections' | 'albums';
 interface NavSnapshot {
   activeTab: AppTab;
   selectedAlbumId: string | null;
-  selectedPlaylistId: string | null;
   selectedCollectionId: string | null;
   showFavoritesView: boolean;
 }
@@ -47,7 +46,6 @@ interface NavSnapshot {
 const INITIAL_NAV: NavSnapshot = {
   activeTab: 'discover',
   selectedAlbumId: null,
-  selectedPlaylistId: null,
   selectedCollectionId: null,
   showFavoritesView: false,
 };
@@ -61,7 +59,6 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<AppTab>('discover');
   const [selectedAlbumId, setSelectedAlbumId] = useState<string | null>(null);
-  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
   const [showFavoritesView, setShowFavoritesView] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -113,6 +110,7 @@ export default function App() {
   const [volume, setVolume] = useState(0.85);
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState(false);
+  const syncedSettingsUserIdRef = useRef<string | null>(null);
 
   // Load initial catalog & optional session state
   useEffect(() => {
@@ -134,6 +132,28 @@ export default function App() {
     };
   }, []);
 
+  // Apply persisted user playback & appearance settings when logging in or switching user
+  useEffect(() => {
+    const user = data?.currentUser;
+    if (!user) {
+      syncedSettingsUserIdRef.current = null;
+      return;
+    }
+    if (syncedSettingsUserIdRef.current === user.id) return;
+    syncedSettingsUserIdRef.current = user.id;
+
+    const settings = user.settings;
+    if (settings) {
+      setDarkMode(settings.theme !== 'light');
+      setVolume(settings.defaultVolume);
+      setShuffle(settings.defaultShuffle);
+      setRepeat(settings.defaultRepeat);
+      if (audioRef.current) {
+        audioRef.current.volume = settings.defaultVolume;
+      }
+    }
+  }, [data?.currentUser]);
+
   const songById = useMemo(
     () => new Map((data?.songs ?? []).map((s) => [s.id, s])),
     [data?.songs]
@@ -145,12 +165,7 @@ export default function App() {
 
   const currentSong = currentSongId ? songById.get(currentSongId) ?? null : null;
   const currentAlbum = currentSong ? albumById.get(currentSong.albumId) : undefined;
-
-  const availableGenres = useMemo(() => {
-    const base = new Set<string>(['Ambient', 'Neo-Klassik', 'Electronic', 'Indie', 'Acoustic']);
-    for (const s of data?.songs ?? []) base.add(s.genre);
-    return Array.from(base);
-  }, [data?.songs]);
+  const userSettings = data?.currentUser?.settings;
 
   const handlePlaySong = useCallback(
     async (song: Song, nextQueue?: Song[]) => {
@@ -254,18 +269,6 @@ export default function App() {
     }
   }, []);
 
-  const handlePlayPlaylist = useCallback(
-    (playlist: PersonalizedPlaylist) => {
-      const songs = playlist.songIds
-        .map((id) => songById.get(id))
-        .filter((s): s is Song => Boolean(s));
-      if (songs[0]) {
-        handlePlaySong(songs[0], songs);
-      }
-    },
-    [handlePlaySong, songById]
-  );
-
   const handleShufflePlay = useCallback(
     (list: Song[]) => {
       if (list.length === 0) return;
@@ -322,10 +325,25 @@ export default function App() {
     setData(next);
   };
 
-  const handleSavePreferences = async (preferredGenres: string[]) => {
+  const handleSaveAccountSettings = async (payload: {
+    name?: string;
+    currentPassword?: string;
+    newPassword?: string;
+    settings?: Partial<UserSettings>;
+  }) => {
     if (!data?.currentUser) return;
-    const updated = await api.updateUserPreferences(data.currentUser.id, preferredGenres);
+    const updated = await api.updateUserSettings(data.currentUser.id, payload);
     setData(updated);
+    const nextSettings = updated.currentUser?.settings;
+    if (payload.settings && nextSettings) {
+      setDarkMode(nextSettings.theme !== 'light');
+      setVolume(nextSettings.defaultVolume);
+      setShuffle(nextSettings.defaultShuffle);
+      setRepeat(nextSettings.defaultRepeat);
+      if (audioRef.current) {
+        audioRef.current.volume = nextSettings.defaultVolume;
+      }
+    }
   };
 
   const handleCreateCollection = async (name: string, description: string) => {
@@ -394,7 +412,6 @@ export default function App() {
     title: string;
     artist: string;
     albumHint: string;
-    genre: string;
     referenceUrl: string;
     note: string;
   }) => {
@@ -418,7 +435,6 @@ export default function App() {
   const applyNavSnapshot = useCallback((snap: NavSnapshot) => {
     setActiveTab(snap.activeTab);
     setSelectedAlbumId(snap.selectedAlbumId);
-    setSelectedPlaylistId(snap.selectedPlaylistId);
     setSelectedCollectionId(snap.selectedCollectionId);
     setShowFavoritesView(snap.showFavoritesView);
   }, []);
@@ -430,7 +446,6 @@ export default function App() {
         cur &&
         cur.activeTab === next.activeTab &&
         cur.selectedAlbumId === next.selectedAlbumId &&
-        cur.selectedPlaylistId === next.selectedPlaylistId &&
         cur.selectedCollectionId === next.selectedCollectionId &&
         cur.showFavoritesView === next.showFavoritesView
       ) {
@@ -485,17 +500,6 @@ export default function App() {
     pushNav({
       activeTab: 'discover',
       selectedAlbumId: albumId,
-      selectedPlaylistId: null,
-      selectedCollectionId: null,
-      showFavoritesView: false,
-    });
-  };
-
-  const navigateToPlaylist = (playlistId: string | null) => {
-    pushNav({
-      activeTab: 'discover',
-      selectedAlbumId: null,
-      selectedPlaylistId: playlistId,
       selectedCollectionId: null,
       showFavoritesView: false,
     });
@@ -505,7 +509,6 @@ export default function App() {
     pushNav({
       activeTab: 'collections',
       selectedAlbumId: null,
-      selectedPlaylistId: null,
       selectedCollectionId: collectionId,
       showFavoritesView: false,
     });
@@ -515,7 +518,6 @@ export default function App() {
     pushNav({
       activeTab: 'collections',
       selectedAlbumId: null,
-      selectedPlaylistId: null,
       selectedCollectionId: null,
       showFavoritesView: true,
     });
@@ -525,7 +527,6 @@ export default function App() {
     pushNav({
       activeTab: tab,
       selectedAlbumId: null,
-      selectedPlaylistId: null,
       selectedCollectionId: null,
       showFavoritesView: false,
     });
@@ -578,6 +579,7 @@ export default function App() {
   const isAdmin = currentUser.role === 'admin';
   const displayName = currentUser.name;
   const favoriteSongIds = currentUser.favoriteSongIds ?? [];
+  const totalPlays = (currentUser.playHistory ?? []).reduce((sum, entry) => sum + entry.count, 0);
   const myRequests = data.songRequests.filter((r) => r.requestedById === currentUser.id);
   const pendingAdminRequests = data.songRequests.filter((r) => r.status === 'pending').length;
 
@@ -607,8 +609,10 @@ export default function App() {
           if (repeat && audioRef.current) {
             audioRef.current.currentTime = 0;
             audioRef.current.play().catch(() => {});
-          } else {
+          } else if (userSettings?.autoplay ?? true) {
             handleNext();
+          } else {
+            setIsPlaying(false);
           }
         }}
         onPlay={() => setIsPlaying(true)}
@@ -659,7 +663,7 @@ export default function App() {
             type="button"
             onClick={navigateHome}
             aria-label="Startseite (Entdecken)"
-            aria-current={activeTab === 'discover' && !selectedAlbumId && !selectedPlaylistId ? 'page' : undefined}
+            aria-current={activeTab === 'discover' && !selectedAlbumId ? 'page' : undefined}
             className={`w-11 h-11 flex items-center justify-center rounded-full transition-transform hover:scale-105 shrink-0 ${
               activeTab === 'discover'
                 ? 'bg-[var(--md-surface-container-high)] text-[var(--md-on-surface)]'
@@ -708,7 +712,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => navigateToTab('search')}
-              aria-label="Alle Genres und Katalog öffnen"
+              aria-label="Katalog durchsuchen"
               className={`absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-full border-l border-[var(--md-outline)] transition-colors ${
                 activeTab === 'search'
                   ? 'text-[var(--md-primary-text)]'
@@ -754,7 +758,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setAccountModalOpen(true)}
-            aria-label={`Konto und Geschmack: ${displayName}`}
+            aria-label={`Konto & Einstellungen: ${displayName}`}
             className="w-11 h-11 p-1.5 rounded-full bg-[var(--md-surface-container-low)] hover:scale-105 transition-transform shrink-0 flex items-center justify-center"
           >
             <span className="w-full h-full rounded-full bg-[var(--md-primary)] text-white flex items-center justify-center text-xs font-bold">
@@ -1062,7 +1066,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setAccountModalOpen(true)}
-              aria-label={currentUser ? `Konto und Geschmack: ${displayName}` : 'Anmelden'}
+              aria-label={currentUser ? `Konto & Einstellungen: ${displayName}` : 'Anmelden'}
               className="hidden lg:flex items-center gap-3 px-4 py-3 border-t border-[var(--md-outline)] dark:border-white/[0.06] hover:bg-[var(--md-surface-container-low)] transition-colors text-left shrink-0"
             >
               <span className="w-8 h-8 rounded-full bg-[var(--md-surface-container)] flex items-center justify-center shrink-0">
@@ -1093,21 +1097,18 @@ export default function App() {
               userName={displayName}
               albums={data.albums}
               songs={data.songs}
-              personalizedPlaylists={data.personalizedPlaylists}
-              tasteProfile={data.tasteProfile}
               favoriteSongIds={favoriteSongIds}
               currentSongId={currentSongId}
               isPlaying={isPlaying}
               selectedAlbumId={selectedAlbumId}
-              selectedPlaylistId={selectedPlaylistId}
+              compactMode={userSettings?.compactMode ?? false}
+              showAudioSpecs={userSettings?.showAudioSpecs ?? true}
               onSelectAlbum={(id) => navigateToAlbum(id)}
-              onSelectPlaylist={(id) => navigateToPlaylist(id)}
               onPlaySong={handlePlaySong}
               onShufflePlay={handleShufflePlay}
-              onPlayPlaylist={handlePlayPlaylist}
               onToggleFavorite={handleToggleFavorite}
               onAddToCollection={openCollectionPicker}
-              onOpenTasteSettings={() => setAccountModalOpen(true)}
+              onOpenSettings={() => setAccountModalOpen(true)}
               onOpenSongRequest={() => openSongRequestModal()}
             />
           )}
@@ -1121,6 +1122,8 @@ export default function App() {
               favoriteSongIds={favoriteSongIds}
               currentSongId={currentSongId}
               isPlaying={isPlaying}
+              compactMode={userSettings?.compactMode ?? false}
+              showAudioSpecs={userSettings?.showAudioSpecs ?? true}
               onPlaySong={handlePlaySong}
               onToggleFavorite={handleToggleFavorite}
               onAddToCollection={openCollectionPicker}
@@ -1137,7 +1140,9 @@ export default function App() {
               albums={data.albums}
               songRequests={myRequests}
               favoriteSongIds={favoriteSongIds}
-              tasteProfile={data.tasteProfile}
+              totalPlays={totalPlays}
+              compactMode={userSettings?.compactMode ?? false}
+              showAudioSpecs={userSettings?.showAudioSpecs ?? true}
               currentSongId={currentSongId}
               isPlaying={isPlaying}
               selectedCollectionId={selectedCollectionId}
@@ -1303,6 +1308,7 @@ export default function App() {
         currentTime={currentTime}
         duration={duration}
         volume={volume}
+        showAudioSpecs={userSettings?.showAudioSpecs ?? true}
         onClose={() => setNowPlayingOpen(false)}
         onTogglePlay={handleTogglePlay}
         onPrev={handlePrev}
@@ -1335,19 +1341,18 @@ export default function App() {
         onCancelRequest={handleCancelSongRequest}
       />
 
-      {/* Account, Login & Taste Preferences Modal */}
+      {/* Account, Password & User Settings Modal */}
       <AccountModal
         open={accountModalOpen}
         currentUser={currentUser}
         requiresAdminSetup={data.requiresAdminSetup}
-        availableGenres={availableGenres}
         darkMode={darkMode}
-        onToggleDarkMode={() => setDarkMode((d) => !d)}
+        onToggleDarkMode={(nextDark) => setDarkMode(nextDark)}
         onClose={() => setAccountModalOpen(false)}
         onLogin={handleLogin}
         onSetupAdmin={handleSetupAdmin}
         onLogout={handleLogout}
-        onSavePreferences={handleSavePreferences}
+        onSaveAccountSettings={handleSaveAccountSettings}
       />
     </div>
   );

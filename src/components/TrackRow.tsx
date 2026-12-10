@@ -18,6 +18,7 @@ interface TrackRowProps {
   onRemoveFromCollection?: (song: Song) => void;
   onOpenAlbum?: (albumId: string) => void;
   compact?: boolean;
+  showAudioSpecs?: boolean;
 }
 
 export const TrackRow: React.FC<TrackRowProps> = ({
@@ -33,6 +34,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   onRemoveFromCollection,
   onOpenAlbum,
   compact = false,
+  showAudioSpecs = true,
 }) => {
   const coverSrc = song.coverUrl || album?.coverUrl;
   const hasSyncedLyrics = song.lyrics.trim().length > 0;
@@ -42,7 +44,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     <div
       className={`group grid grid-cols-[1fr_auto] ${
         compact ? '' : 'md:grid-cols-[minmax(0,2.4fr)_minmax(0,0.9fr)_auto]'
-      } items-center gap-3 px-2 sm:px-3 py-1.5 rounded-[4px] transition-colors duration-100 ${
+      } items-center gap-3 px-2 sm:px-3 ${compact ? 'py-1' : 'py-1.5'} rounded-[4px] transition-colors duration-100 ${
         isCurrent
           ? 'bg-black/5 dark:bg-white/[0.12]'
           : 'hover:bg-black/5 dark:hover:bg-white/[0.08]'
@@ -123,15 +125,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           </div>
           <div className="flex items-center gap-1.5 text-xs text-[var(--md-on-surface-variant)] truncate mt-0.5">
             <span className="truncate">{song.artist}</span>
-            {!compact && (
-              <>
-                <span className="hidden sm:inline" aria-hidden="true">
-                  ·
-                </span>
-                <span className="hidden sm:inline shrink-0">{song.genre}</span>
-              </>
-            )}
-            {audioFormat === 'FLAC' && (
+            {showAudioSpecs && audioFormat === 'FLAC' && (
               <>
                 <span className="hidden sm:inline" aria-hidden="true">
                   ·
@@ -174,13 +168,15 @@ export const TrackRow: React.FC<TrackRowProps> = ({
         </div>
       )}
 
-      {/* Right: Telemetry + Actions + Duration */}
+      {/* Right: Audio Spec + Actions + Duration */}
       <div className="flex items-center gap-1 sm:gap-2 shrink-0">
         {!compact && (
           <div className="hidden xl:flex items-center gap-3 text-xs font-mono-tabular text-[var(--md-on-surface-variant)] mr-2">
-            <span className={audioFormat === 'FLAC' ? 'text-[var(--md-primary-text)]' : ''}>
-              {audioFormat}
-            </span>
+            {showAudioSpecs && (
+              <span className={audioFormat === 'FLAC' ? 'text-[var(--md-primary-text)]' : ''}>
+                {audioFormat}
+              </span>
+            )}
             <span>{song.playCount}×</span>
           </div>
         )}

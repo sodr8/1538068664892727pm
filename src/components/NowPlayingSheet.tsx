@@ -34,6 +34,7 @@ interface NowPlayingSheetProps {
   currentTime: number;
   duration: number;
   volume: number;
+  showAudioSpecs?: boolean;
   onClose: () => void;
   onTogglePlay: () => void;
   onPrev: () => void;
@@ -60,6 +61,7 @@ export const NowPlayingSheet: React.FC<NowPlayingSheetProps> = ({
   currentTime,
   duration,
   volume,
+  showAudioSpecs = true,
   onClose,
   onTogglePlay,
   onPrev,
@@ -405,15 +407,16 @@ export const NowPlayingSheet: React.FC<NowPlayingSheetProps> = ({
                 <p className="text-base text-[var(--md-on-surface-variant)] truncate mt-0.5">
                   {song.artist}
                 </p>
-                <p className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)] mt-2">
-                  {[
-                    song.genre && song.genre !== 'Offen' ? song.genre : '',
-                    song.musicalKey && song.musicalKey !== '—' ? song.musicalKey : '',
-                    formatAudioSpec(song, true),
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </p>
+                {(song.musicalKey || showAudioSpecs) && (
+                  <p className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)] mt-2">
+                    {[
+                      song.musicalKey && song.musicalKey !== '—' ? song.musicalKey : '',
+                      showAudioSpecs ? formatAudioSpec(song, true) : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
               </div>
               <button
                 type="button"

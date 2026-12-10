@@ -1,7 +1,6 @@
-import React, { useMemo, useState } from 'react';
-import { Clock, Play, PlusCircle, Search, X } from 'lucide-react';
+import React, { useMemo } from 'react';
+import { Clock, Disc3, Play, PlusCircle, Search, X } from 'lucide-react';
 import type { Album, Song } from '../types';
-import { resolveMediaUrl } from '../api/client';
 import { detectAudioFormat, formatAudioSpec } from '../utils/audioMetadata';
 import { ArtworkCover } from './ArtworkCover';
 import { TrackRow } from './TrackRow';
@@ -14,21 +13,14 @@ interface SearchCatalogViewProps {
   favoriteSongIds: string[];
   currentSongId: string | null;
   isPlaying: boolean;
+  compactMode?: boolean;
+  showAudioSpecs?: boolean;
   onPlaySong: (song: Song, queue?: Song[]) => void;
   onToggleFavorite: (song: Song) => void;
   onAddToCollection: (song: Song) => void;
   onOpenAlbum: (albumId: string) => void;
   onOpenSongRequest: (initialQuery?: string) => void;
 }
-
-const BROWSE_CATEGORIES = [
-  { label: 'Ambient', query: 'Ambient', gradient: 'from-blue-700 to-slate-900' },
-  { label: 'Neo-Klassik', query: 'Neo-Klassik', gradient: 'from-slate-600 to-zinc-900' },
-  { label: 'Electronic', query: 'Electronic', gradient: 'from-indigo-600 to-slate-950' },
-  { label: 'Indie', query: 'Indie', gradient: 'from-sky-700 to-slate-900' },
-  { label: 'Acoustic', query: 'Acoustic', gradient: 'from-amber-700 to-stone-900' },
-  { label: 'Lossless FLAC', query: 'FLAC', gradient: 'from-blue-600 to-indigo-950' },
-];
 
 export const SearchCatalogView: React.FC<SearchCatalogViewProps> = ({
   query,
@@ -38,52 +30,48 @@ export const SearchCatalogView: React.FC<SearchCatalogViewProps> = ({
   favoriteSongIds,
   currentSongId,
   isPlaying,
+  compactMode = false,
+  showAudioSpecs = true,
   onPlaySong,
   onToggleFavorite,
   onAddToCollection,
   onOpenAlbum,
   onOpenSongRequest,
 }) => {
-  const [moodFilter, setMoodFilter] = useState<string>('Alle');
-
   const albumById = useMemo(() => new Map(albums.map((a) => [a.id, a])), [albums]);
   const favoriteSet = useMemo(() => new Set(favoriteSongIds), [favoriteSongIds]);
 
-  const moods = useMemo(() => {
-    const set = new Set<string>(['Alle']);
+  const availableFormats = useMemo(() => {
+    const set = new Set<string>();
     for (const s of songs) {
-      for (const m of s.moods) set.add(m);
+      set.add((s.audioFormat || detectAudioFormat(s.audioUrl)).toUpperCase());
     }
-    return Array.from(set).slice(0, 8);
+    return Array.from(set).sort();
   }, [songs]);
 
   const normalizedQuery = query.trim().toLowerCase();
 
   const matchingSongs = useMemo(() => {
+    if (!normalizedQuery) return songs;
     return songs.filter((song) => {
-      const moodOk = moodFilter === 'Alle' || song.moods.includes(moodFilter);
-      if (!moodOk) return false;
-      if (!normalizedQuery) return true;
       const alb = albumById.get(song.albumId);
       const fmt = (song.audioFormat || detectAudioFormat(song.audioUrl)).toLowerCase();
       return (
         song.title.toLowerCase().includes(normalizedQuery) ||
         song.artist.toLowerCase().includes(normalizedQuery) ||
-        song.genre.toLowerCase().includes(normalizedQuery) ||
         song.lyrics.toLowerCase().includes(normalizedQuery) ||
         fmt.includes(normalizedQuery) ||
         (alb?.title.toLowerCase().includes(normalizedQuery) ?? false)
       );
     });
-  }, [songs, moodFilter, normalizedQuery, albumById]);
+  }, [songs, normalizedQuery, albumById]);
 
   const matchingAlbums = useMemo(() => {
     if (!normalizedQuery) return albums;
     return albums.filter(
       (a) =>
         a.title.toLowerCase().includes(normalizedQuery) ||
-        a.artist.toLowerCase().includes(normalizedQuery) ||
-        a.genre.toLowerCase().includes(normalizedQuery)
+        a.artist.toLowerCase().includes(normalizedQuery)
     );
   }, [albums, normalizedQuery]);
 
@@ -95,7 +83,7 @@ export const SearchCatalogView: React.FC<SearchCatalogViewProps> = ({
       <div className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[var(--md-on-surface)]">
-            Suchen & Durchstöbern
+            Suchen &amp; Durchstöbern
           </h1>
           <button
             type="button"
@@ -107,7 +95,7 @@ export const SearchCatalogView: React.FC<SearchCatalogViewProps> = ({
           </button>
         </div>
 
-        {/* Inline search input (helpful on mobile/iPad or direct focus) */}
+        {/* Inline search input (mobile/iPad) */}
         <div className="relative max-w-xl md:hidden">
           <Search
             className="w-5 h-5 text-[var(--md-on-surface-variant)] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -118,7 +106,7 @@ export const SearchCatalogView: React.FC<SearchCatalogViewProps> = ({
             inputMode="search"
             value={query}
             onChange={(e) => onQueryChange(e.target.value)}
-            placeholder="Was möchtest du hören?"
+            placeholder="Titel, Interpret, Album oder Liedtext..."
             aria-label="Katalog durchsuchen"
             className="w-full min-h-[48px] pl-11 pr-11 rounded-full bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] placeholder:text-[var(--md-on-surface-variant)] focus:outline-none focus:border-[var(--md-primary)]"
           />
@@ -134,63 +122,42 @@ export const SearchCatalogView: React.FC<SearchCatalogViewProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-          {moods.map((mood) => {
-            const active = moodFilter === mood;
-            return (
-              <button
-                key={mood}
-                type="button"
-                onClick={() => setMoodFilter(mood)}
-                className={`min-h-[36px] px-3.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-[var(--md-on-surface)] text-[var(--md-canvas)]'
-                    : 'bg-[var(--md-surface-container)] text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] hover:text-[var(--md-on-surface)]'
-                }`}
-              >
-                {mood}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Spotify Browse Category Cards (when query is empty) */}
-      {!normalizedQuery && (
-        <section className="space-y-4">
-          <h2 className="font-display text-xl font-bold text-[var(--md-on-surface)]">
-            Alle durchsuchen
-          </h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            {BROWSE_CATEGORIES.map((cat, idx) => {
-              const cover = albums.length > 0 ? albums[idx % albums.length]?.coverUrl : undefined;
+        {/* Audio Format Quick Filter Buttons when multiple formats exist */}
+        {availableFormats.length > 1 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+            <button
+              type="button"
+              onClick={() => onQueryChange('')}
+              className={`min-h-[36px] px-3.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                !normalizedQuery
+                  ? 'bg-[var(--md-on-surface)] text-[var(--md-canvas)]'
+                  : 'bg-[var(--md-surface-container)] text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] hover:text-[var(--md-on-surface)]'
+              }`}
+            >
+              Alle
+            </button>
+            {availableFormats.map((fmt) => {
+              const active = normalizedQuery === fmt.toLowerCase();
               return (
                 <button
-                  key={cat.label}
+                  key={fmt}
                   type="button"
-                  onClick={() => onQueryChange(cat.query)}
-                  className={`group relative overflow-hidden h-[116px] rounded-lg p-3.5 text-left bg-gradient-to-br ${cat.gradient} text-white hover:brightness-110 transition-all`}
+                  onClick={() => onQueryChange(active ? '' : fmt)}
+                  className={`min-h-[36px] px-3.5 rounded-full text-xs font-mono-tabular font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-[var(--md-on-surface)] text-[var(--md-canvas)]'
+                      : 'bg-[var(--md-surface-container)] text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] hover:text-[var(--md-on-surface)]'
+                  }`}
                 >
-                  <span className="font-display font-bold text-base relative z-10 block pr-8">
-                    {cat.label}
-                  </span>
-                  {cover && (
-                    <img
-                      src={resolveMediaUrl(cover)}
-                      alt=""
-                      aria-hidden="true"
-                      referrerPolicy="no-referrer"
-                      className="absolute -right-3 -bottom-3 w-16 h-16 rounded object-cover rotate-[22deg] shadow-lg opacity-85 group-hover:scale-105 transition-transform"
-                    />
-                  )}
+                  {fmt}
                 </button>
               );
             })}
           </div>
-        </section>
-      )}
+        )}
+      </div>
 
-      {/* Spotify Web Top-Result + Songs Split (when query is active and has matches) */}
+      {/* Top Result + Songs Split (when query is active and has matches) */}
       {normalizedQuery && topSong && (
         <section className="grid grid-cols-1 lg:grid-cols-[minmax(240px,300px)_1fr] gap-6 items-start">
           <div className="space-y-3">
@@ -210,7 +177,8 @@ export const SearchCatalogView: React.FC<SearchCatalogViewProps> = ({
                   {topSong.title}
                 </h3>
                 <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
-                  Titel · {topSong.artist} · {formatAudioSpec(topSong, false)}
+                  Titel · {topSong.artist}
+                  {showAudioSpecs ? ` · ${formatAudioSpec(topSong, false)}` : ''}
                 </p>
               </div>
               <button
@@ -236,6 +204,7 @@ export const SearchCatalogView: React.FC<SearchCatalogViewProps> = ({
                   album={albumById.get(song.albumId)}
                   index={idx}
                   compact={true}
+                  showAudioSpecs={showAudioSpecs}
                   isCurrent={currentSongId === song.id}
                   isPlaying={isPlaying}
                   isFavorite={favoriteSet.has(song.id)}
@@ -287,7 +256,7 @@ export const SearchCatalogView: React.FC<SearchCatalogViewProps> = ({
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-4">
           <h2 className="font-display text-lg font-bold text-[var(--md-on-surface)]">
-            Alle passenden Titel ({matchingSongs.length})
+            {normalizedQuery ? `Passende Titel (${matchingSongs.length})` : `Alle Titel (${matchingSongs.length})`}
           </h2>
           {normalizedQuery && (
             <button
@@ -302,6 +271,7 @@ export const SearchCatalogView: React.FC<SearchCatalogViewProps> = ({
 
         {matchingSongs.length === 0 ? (
           <div className="py-12 px-6 text-center rounded-lg bg-[var(--md-surface-container-low)] space-y-4">
+            <Disc3 className="w-8 h-8 mx-auto text-[var(--md-on-surface-variant)] opacity-50" />
             <p className="text-sm text-[var(--md-on-surface-variant)]">
               {query.trim()
                 ? `Keine passenden Titel für „${query.trim()}“ gefunden.`
@@ -318,14 +288,16 @@ export const SearchCatalogView: React.FC<SearchCatalogViewProps> = ({
           </div>
         ) : (
           <div>
-            <div className="hidden md:grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_auto] items-center gap-3 px-4 pb-2 mb-1 border-b border-[var(--md-outline)] text-xs font-medium text-[var(--md-on-surface-variant)]">
-              <span># &nbsp;&nbsp; Titel</span>
-              <span>Album</span>
-              <span className="pr-2 inline-flex items-center justify-end gap-1">
-                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Dauer</span>
-              </span>
-            </div>
+            {!compactMode && (
+              <div className="hidden md:grid grid-cols-[minmax(0,2.4fr)_minmax(0,0.9fr)_auto] items-center gap-3 px-4 pb-2 mb-1 border-b border-[var(--md-outline)] text-xs font-medium text-[var(--md-on-surface-variant)]">
+                <span># &nbsp;&nbsp; Titel</span>
+                <span>Album</span>
+                <span className="pr-2 inline-flex items-center justify-end gap-1">
+                  <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Dauer</span>
+                </span>
+              </div>
+            )}
             <div className="space-y-0.5">
               {matchingSongs.map((song, idx) => (
                 <TrackRow
@@ -333,6 +305,8 @@ export const SearchCatalogView: React.FC<SearchCatalogViewProps> = ({
                   song={song}
                   album={albumById.get(song.albumId)}
                   index={idx}
+                  compact={compactMode}
+                  showAudioSpecs={showAudioSpecs}
                   isCurrent={currentSongId === song.id}
                   isPlaying={isPlaying}
                   isFavorite={favoriteSet.has(song.id)}

@@ -1,4 +1,4 @@
-import type { Album, Collection, Song, SongRequest } from '../types';
+import type { Album, Collection, MusicLibrary, Song, SongRequest } from '../types';
 import type { SynthTrackSpec } from './audioSynth';
 import type { StoredUser } from './auth';
 
@@ -8,6 +8,7 @@ export interface DatabaseState {
   songs: Song[];
   collections: Collection[];
   songRequests: SongRequest[];
+  musicLibraries: MusicLibrary[];
   systemSettings?: {
     githubRepo?: string;
   };
@@ -53,7 +54,15 @@ export function createInitialDatabaseState(adminSeed?: AdminSeedOptions): Databa
       email: adminSeed?.email?.trim().toLowerCase() || 'admin@pizzaschleppa.local',
       role: 'admin',
       status: 'active',
-      preferredGenres: ['Electronic', 'Ambient', 'Indie'],
+      settings: {
+        theme: 'dark',
+        autoplay: true,
+        defaultVolume: 0.85,
+        defaultShuffle: false,
+        defaultRepeat: false,
+        compactMode: false,
+        showAudioSpecs: true,
+      },
       favoriteSongIds: [],
       playHistory: [],
       createdAt: new Date().toISOString(),
@@ -65,6 +74,7 @@ export function createInitialDatabaseState(adminSeed?: AdminSeedOptions): Databa
   const songs: Song[] = [];
   const collections: Collection[] = [];
   const songRequests: SongRequest[] = [];
+  const musicLibraries: MusicLibrary[] = [];
 
-  return { users, albums, songs, collections, songRequests };
+  return { users, albums, songs, collections, songRequests, musicLibraries };
 }

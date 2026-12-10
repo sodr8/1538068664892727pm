@@ -3,6 +3,7 @@ import type {
   AuthSessionResponse,
   BootstrapPayload,
   Collection,
+  MusicLibrary,
   Song,
   SongRequest,
   SongRequestStatus,
@@ -11,6 +12,7 @@ import type {
   SystemUpdateCheckResponse,
   User,
   UserRole,
+  UserSettings,
   UserStatus,
 } from '../types';
 
@@ -141,14 +143,19 @@ export async function recordSongPlay(userId: string, songId: string): Promise<Bo
   return handleJsonResponse<BootstrapPayload>(res);
 }
 
-export async function updateUserPreferences(
+export async function updateUserSettings(
   userId: string,
-  preferredGenres: string[]
+  payload: {
+    name?: string;
+    currentPassword?: string;
+    newPassword?: string;
+    settings?: Partial<UserSettings>;
+  }
 ): Promise<BootstrapPayload> {
-  const res = await fetch(`/api/users/${encodeURIComponent(userId)}/preferences`, {
+  const res = await fetch(`/api/users/${encodeURIComponent(userId)}/settings`, {
     method: 'PATCH',
     headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ preferredGenres }),
+    body: JSON.stringify(payload),
   });
   return handleJsonResponse<BootstrapPayload>(res);
 }
@@ -278,12 +285,54 @@ export async function deleteAlbum(albumId: string, _actorId?: string): Promise<B
   return handleJsonResponse<BootstrapPayload>(res);
 }
 
+export async function createMusicLibrary(payload: {
+  name: string;
+  description?: string;
+  visibility?: 'all' | 'restricted';
+  allowedUserIds?: string[];
+  songIds?: string[];
+}): Promise<{ library: MusicLibrary; bootstrap: BootstrapPayload }> {
+  const res = await fetch('/api/libraries', {
+    method: 'POST',
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  return handleJsonResponse<{ library: MusicLibrary; bootstrap: BootstrapPayload }>(res);
+}
+
+export async function updateMusicLibrary(
+  libraryId: string,
+  payload: {
+    name?: string;
+    description?: string;
+    visibility?: 'all' | 'restricted';
+    allowedUserIds?: string[];
+    addSongId?: string;
+    removeSongId?: string;
+    songIds?: string[];
+  }
+): Promise<{ library: MusicLibrary; bootstrap: BootstrapPayload }> {
+  const res = await fetch(`/api/libraries/${encodeURIComponent(libraryId)}`, {
+    method: 'PATCH',
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  return handleJsonResponse<{ library: MusicLibrary; bootstrap: BootstrapPayload }>(res);
+}
+
+export async function deleteMusicLibrary(libraryId: string): Promise<BootstrapPayload> {
+  const res = await fetch(`/api/libraries/${encodeURIComponent(libraryId)}`, {
+    method: 'DELETE',
+    headers: buildAuthHeaders(),
+  });
+  return handleJsonResponse<BootstrapPayload>(res);
+}
+
 export async function createUser(payload: {
   name: string;
   email: string;
   password: string;
   role: UserRole;
-  preferredGenres: string[];
   actorId?: string;
 }): Promise<{ user: User; bootstrap: BootstrapPayload }> {
   const res = await fetch('/api/users', {
@@ -302,7 +351,6 @@ export async function updateUser(
     password?: string;
     role?: UserRole;
     status?: UserStatus;
-    preferredGenres?: string[];
     actorId?: string;
   }
 ): Promise<{ user: User; bootstrap: BootstrapPayload }> {
@@ -327,7 +375,6 @@ export async function createSongRequest(payload: {
   title: string;
   artist: string;
   albumHint?: string;
-  genre?: string;
   referenceUrl?: string;
   note?: string;
 }): Promise<{ songRequest: SongRequest; bootstrap: BootstrapPayload }> {
