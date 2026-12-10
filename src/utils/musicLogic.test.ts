@@ -634,7 +634,9 @@ import {
   applyUpdateBundleBytes,
   compareSemver,
   createUpdateBundleFromBuild,
+  extractReleaseVersion,
   extractTarGzSafely,
+  isReleaseNewerThanCurrent,
   normalizeGithubRepo,
   resolveRuntimeBuildInfo,
   rollbackDistBackup,
@@ -660,6 +662,18 @@ test('selfUpdate helpers validate GitHub repos, SSRF download URLs, and SemVer o
   assert.equal(compareSemver('1.0.0', '1.0.0-rc.1'), 1);
   assert.equal(compareSemver('1.0.0-sha.abc', '1.0.0'), -1);
   assert.equal(compareSemver('v2.0.1', '2.0.1'), 0);
+
+  assert.equal(
+    extractReleaseVersion('edge', 'pizzaschleppa-update-v1.0.0-main.15.abc1234.tar.gz'),
+    '1.0.0-main.15.abc1234'
+  );
+  assert.equal(extractReleaseVersion('v1.2.3', null), '1.2.3');
+
+  assert.equal(isReleaseNewerThanCurrent('1.0.0-main.15.abc1234', '1.0.0-main.14.fff0000'), true);
+  assert.equal(isReleaseNewerThanCurrent('1.0.0-main.15.abc1234', '1.0.0-main.15.abc1234'), false);
+  assert.equal(isReleaseNewerThanCurrent('1.0.0-main.15.abc1234', '1.0.0-sha.old1234'), true);
+  assert.equal(isReleaseNewerThanCurrent('1.0.0', '1.0.0-main.15.abc1234'), true);
+  assert.equal(isReleaseNewerThanCurrent('1.0.0-main.15.abc1234', '1.0.0'), false);
 });
 
 test('selfUpdate USTAR extractor blocks path traversal & symlinks and handles build/install/rollback cleanly', () => {

@@ -2091,7 +2091,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                     {updateCheckResult.releases.length === 0 ? (
                       <p className="text-xs text-[var(--md-on-surface-variant)]">
-                        Keine veröffentlichten GitHub Releases gefunden.
+                        Keine veröffentlichten GitHub Releases in diesem Repository gefunden. Sobald ein Commit auf den Haupt-Branch gepusht oder ein Versions-Tag erstellt wurde, erscheint hier das installierbare Release. Alternativ kannst du unten ein Update-Paket (.tar.gz) manuell hochladen.
                       </p>
                     ) : (
                       <div className="space-y-2">
@@ -2108,8 +2108,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                     {rel.name || rel.tagName}
                                   </span>
                                   <span className="text-xs font-mono-tabular text-[var(--md-on-surface-variant)]">
-                                    {rel.tagName}
+                                    {rel.version !== rel.tagName.replace(/^v/i, '')
+                                      ? `v${rel.version} (${rel.tagName})`
+                                      : rel.tagName}
                                   </span>
+                                  {rel.prerelease && (
+                                    <span className="text-[11px] text-[var(--md-on-surface-variant)]">
+                                      · Vorabversion
+                                    </span>
+                                  )}
                                   {rel.isCurrent && (
                                     <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
                                       Installiert

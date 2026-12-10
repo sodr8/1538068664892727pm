@@ -164,6 +164,46 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
+export function extractReleaseVersion(tagName: string, bundleAssetName?: string | null): string {
+  if (bundleAssetName) {
+    const match = bundleAssetName.trim().match(/^pizzaschleppa-update-v(.+)\.tar\.gz$/i);
+    if (match?.[1]) {
+      return match[1].trim();
+    }
+  }
+  return tagName.trim().replace(/^v/i, '');
+}
+
+export function isReleaseNewerThanCurrent(candidateVersion: string, currentVersion: string): boolean {
+  const cleanCandidate = candidateVersion.trim().replace(/^v/i, '');
+  const cleanCurrent = currentVersion.trim().replace(/^v/i, '');
+  if (!cleanCandidate || cleanCandidate === cleanCurrent) {
+    return false;
+  }
+
+  const candParts = parseSemverParts(cleanCandidate);
+  const currParts = parseSemverParts(cleanCurrent);
+  if (candParts && currParts) {
+    const sameBase =
+      candParts.major === currParts.major &&
+      candParts.minor === currParts.minor &&
+      candParts.patch === currParts.patch;
+    // Transition helper: legacy branch images used `<ver>-sha.<hash>` where `'s' > 'm'`
+    // would wrongly hide `<ver>-main.<run>.<hash>` as "older" under lexicographical SemVer.
+    if (
+      sameBase &&
+      currParts.prerelease[0] === 'sha' &&
+      candParts.prerelease[0] === 'main' &&
+      currParts.prerelease[1] !== candParts.prerelease[2]
+    ) {
+      return true;
+    }
+    return compareSemver(cleanCandidate, cleanCurrent) > 0;
+  }
+
+  return cleanCandidate !== cleanCurrent;
+}
+
 export function resolveRuntimeBuildInfo(appDir = process.cwd()): RuntimeBuildInfo {
   const resolvedApp = path.resolve(appDir);
   const distManifestPath = path.join(resolvedApp, 'dist', 'update-manifest.json');
@@ -901,7 +941,7 @@ export async function fetchGithubReleases(
 
     results.push({
       tagName: rel.tag_name,
-      version: rel.tag_name.replace(/^v/i, ''),
+      version: extractReleaseVersion(rel.tag_name, bundleAsset?.name),
       name: rel.name || rel.tag_name,
       publishedAt: rel.published_at || rel.created_at || '',
       prerelease: Boolean(rel.prerelease),

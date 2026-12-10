@@ -85,16 +85,22 @@ jobs:
 
           EXTRA_TAGS=""
           IS_STABLE_RELEASE="false"
+          RELEASE_TAG=""
+          RELEASE_PRERELEASE="true"
 
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             APP_VERSION="${GITHUB_REF_NAME#v}"
+            RELEASE_TAG="v${APP_VERSION}"
             if [[ "$APP_VERSION" != *-* ]]; then
               IS_STABLE_RELEASE="true"
+              RELEASE_PRERELEASE="false"
             fi
           elif [[ -n "$MANUAL_VERSION" ]]; then
             APP_VERSION="$MANUAL_VERSION"
+            RELEASE_TAG="v${APP_VERSION}"
             if [[ "$APP_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
               IS_STABLE_RELEASE="true"
+              RELEASE_PRERELEASE="false"
               MAJOR="${BASH_REMATCH[1]}"
               MINOR="${BASH_REMATCH[2]}"
               EXTRA_TAGS="${MAJOR}.${MINOR},${MAJOR}"
@@ -102,7 +108,9 @@ jobs:
           elif [[ "${{ github.event_name }}" == "pull_request" ]]; then
             APP_VERSION="${PKG_VERSION}-pr.${{ github.event.number }}.${SHORT_SHA}"
           else
-            APP_VERSION="${PKG_VERSION}-sha.${SHORT_SHA}"
+            APP_VERSION="${PKG_VERSION}-main.${{ github.run_number }}.${SHORT_SHA}"
+            RELEASE_TAG="edge"
+            RELEASE_PRERELEASE="true"
           fi
 
           echo "image_name=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
@@ -111,7 +119,9 @@ jobs:
           echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
           echo "extra_tags=${EXTRA_TAGS}" >> "$GITHUB_OUTPUT"
           echo "is_stable_release=${IS_STABLE_RELEASE}" >> "$GITHUB_OUTPUT"
-          echo "Resolved release version: ${APP_VERSION} (stable tag release: ${IS_STABLE_RELEASE})"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_prerelease=${RELEASE_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: ${APP_VERSION} (release tag: ${RELEASE_TAG:-none}, stable: ${IS_STABLE_RELEASE})"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -292,13 +302,13 @@ jobs:
           push-to-registry: true
 
       - name: Setup Node.js for release update bundle
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name != 'pull_request' && steps.version.outputs.release_tag != ''
         uses: actions/setup-node@v7
         with:
           node-version: "22"
 
       - name: Build and attach self-update bundle to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name != 'pull_request' && steps.version.outputs.release_tag != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_VERSION: ${{ steps.version.outputs.app_version }}
@@ -311,19 +321,28 @@ jobs:
           BUNDLE_DIR="$(mktemp -d)"
           UPDATE_OUT_DIR="$BUNDLE_DIR" npm run build:update-bundle
 
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${{ steps.version.outputs.release_tag }}"
           VERSION="${{ steps.version.outputs.app_version }}"
+          IS_PRERELEASE="${{ steps.version.outputs.release_prerelease }}"
           IMAGE_REF="${{ env.REGISTRY }}/${{ steps.version.outputs.image_name }}:${VERSION}"
           DIGEST="${{ steps.build_push.outputs.digest }}"
 
           PRERELEASE_FLAG=""
-          if [[ "$VERSION" == *-* ]]; then
+          TITLE="v${VERSION}"
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
             PRERELEASE_FLAG="--prerelease"
+          fi
+          if [[ "$TAG" == "edge" ]]; then
+            TITLE="Continuous Build (v${VERSION})"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f edge HEAD
+            git push -f origin edge
           fi
 
           NOTES_FILE="$(mktemp)"
           printf '%s\n' \
-            "## pizzaschleppa Music ${TAG}" \
+            "## pizzaschleppa Music (${TITLE})" \
             "" \
             "### In-Container Update (Admin-Bereich)" \
             "Dieses Release enthält ein geprüftes Update-Paket (\`pizzaschleppa-update-v${VERSION}.tar.gz\` + \`.sha256\`) für das direkte Update im Admin-Studio ohne \`docker pull\`." \
@@ -338,9 +357,19 @@ jobs:
             "\`\`\`" > "$NOTES_FILE"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --notes-file "$NOTES_FILE" $PRERELEASE_FLAG
+            if [[ "$TAG" == "edge" ]]; then
+              OLD_ASSETS="$(gh release view "$TAG" --json assets --jq '.assets[].name' | grep '^pizzaschleppa-update-' || true)"
+              for ASSET in $OLD_ASSETS; do
+                gh release delete-asset "$TAG" "$ASSET" -y
+              done
+            fi
+            gh release edit "$TAG" --title "$TITLE" --notes-file "$NOTES_FILE" $PRERELEASE_FLAG
             gh release upload "$TAG" "$BUNDLE_DIR"/pizzaschleppa-update-* --clobber
           else
-            gh release create "$TAG" "$BUNDLE_DIR"/pizzaschleppa-update-* --generate-notes --notes-file "$NOTES_FILE" $PRERELEASE_FLAG
+            if [[ "${{ github.ref }}" == refs/tags/v* || "$TAG" == "edge" ]]; then
+              gh release create "$TAG" "$BUNDLE_DIR"/pizzaschleppa-update-* --title "$TITLE" --generate-notes --notes-file "$NOTES_FILE" $PRERELEASE_FLAG
+            else
+              gh release create "$TAG" "$BUNDLE_DIR"/pizzaschleppa-update-* --target "${GITHUB_SHA}" --title "$TITLE" --generate-notes --notes-file "$NOTES_FILE" $PRERELEASE_FLAG
+            fi
           fi
           rm -rf "$NOTES_FILE" "$BUNDLE_DIR"

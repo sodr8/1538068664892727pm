@@ -45,10 +45,10 @@ import {
 } from './src/server/auth';
 import {
   applyUpdateBundleBytes,
-  compareSemver,
   downloadGithubBinaryAsset,
   fetchGithubReleases,
   finalizePendingUpdateState,
+  isReleaseNewerThanCurrent,
   normalizeGithubRepo,
   readUpdateState,
   resolveRuntimeBuildInfo,
@@ -1439,8 +1439,12 @@ async function startServer() {
       const prevState = readUpdateState(DATA_DIR);
       writeUpdateState(DATA_DIR, { ...prevState, lastCheckedAt: now });
 
+      const normalizedCurrent = APP_VERSION.trim().replace(/^v/i, '');
       const mapped = rawReleases.map((rel) => {
-        const cmp = compareSemver(rel.version, APP_VERSION);
+        const normalizedRelVer = rel.version.trim().replace(/^v/i, '');
+        const isCurrent =
+          normalizedRelVer === normalizedCurrent ||
+          (rel.tagName !== 'edge' && rel.tagName === `v${normalizedCurrent}`);
         return {
           tagName: rel.tagName,
           version: rel.version,
@@ -1453,8 +1457,8 @@ async function startServer() {
           bundleName: rel.bundleAsset?.name,
           bundleSizeBytes: rel.bundleAsset?.size,
           hasChecksumAsset: Boolean(rel.checksumAsset),
-          isNewer: cmp > 0,
-          isCurrent: rel.version === APP_VERSION || rel.tagName === `v${APP_VERSION}`,
+          isNewer: !isCurrent && isReleaseNewerThanCurrent(rel.version, APP_VERSION),
+          isCurrent,
         };
       });
 
