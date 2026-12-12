@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
   Clock,
   Clock3,
@@ -8,9 +9,11 @@ import {
   Heart,
   Inbox,
   Lock,
+  Pencil,
   Play,
   Shuffle,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
 import type { Album, Collection, Song, SongRequest, SongRequestStatus } from '../types';
@@ -43,13 +46,20 @@ interface CollectionsViewProps {
   onSelectCollection: (collectionId: string | null) => void;
   onSelectFavoritesView: (open: boolean) => void;
   onPlaySong: (song: Song, queue?: Song[]) => void;
+  onPlayNext: (song: Song) => void;
+  onAddToQueue: (song: Song) => void;
   onShufflePlay?: (songs: Song[]) => void;
   onToggleFavorite: (song: Song) => void;
   onAddToCollection: (song: Song) => void;
   onCreateCollection: (name: string, description: string) => Promise<void>;
+  onUpdateCollection: (
+    collectionId: string,
+    payload: { name?: string; description?: string; songIds?: string[] }
+  ) => Promise<void>;
   onRemoveSongFromCollection: (collectionId: string, songId: string) => Promise<void>;
   onDeleteCollection: (collectionId: string) => Promise<void>;
   onOpenAlbum: (albumId: string) => void;
+  onOpenArtist: (artistName: string) => void;
   onOpenSongRequest: () => void;
   onCancelSongRequest: (requestId: string) => Promise<void>;
 }
@@ -71,13 +81,17 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
   onSelectCollection,
   onSelectFavoritesView,
   onPlaySong,
+  onPlayNext,
+  onAddToQueue,
   onShufflePlay,
   onToggleFavorite,
   onAddToCollection,
   onCreateCollection,
+  onUpdateCollection,
   onRemoveSongFromCollection,
   onDeleteCollection,
   onOpenAlbum,
+  onOpenArtist,
   onOpenSongRequest,
   onCancelSongRequest,
 }) => {
@@ -86,6 +100,11 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
   const [newDescription, setNewDescription] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const [editingCollection, setEditingCollection] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editSaving, setEditSaving] = useState(false);
 
   const songById = useMemo(() => new Map(songs.map((s) => [s.id, s])), [songs]);
   const albumById = useMemo(() => new Map(albums.map((a) => [a.id, a])), [albums]);
@@ -99,6 +118,10 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
   const activeCollection = selectedCollectionId
     ? collections.find((c) => c.id === selectedCollectionId) ?? null
     : null;
+
+  useEffect(() => {
+    setEditingCollection(false);
+  }, [selectedCollectionId]);
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -120,7 +143,42 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
     }
   };
 
-  // Spotify "Lieblingssongs" Dedicated Detail View
+  const handleStartEdit = () => {
+    if (!activeCollection) return;
+    setEditName(activeCollection.name);
+    setEditDescription(activeCollection.description);
+    setEditingCollection(true);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeCollection || !editName.trim()) return;
+    setEditSaving(true);
+    try {
+      await onUpdateCollection(activeCollection.id, {
+        name: editName.trim(),
+        description: editDescription.trim(),
+      });
+      setEditingCollection(false);
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  const handleMovePlaylistSong = async (
+    collectionId: string,
+    currentSongIds: string[],
+    fromIndex: number,
+    toIndex: number
+  ) => {
+    if (toIndex < 0 || toIndex >= currentSongIds.length || fromIndex === toIndex) return;
+    const nextOrder = [...currentSongIds];
+    const [moved] = nextOrder.splice(fromIndex, 1);
+    nextOrder.splice(toIndex, 0, moved);
+    await onUpdateCollection(collectionId, { songIds: nextOrder });
+  };
+
+  // "Lieblingssongs" Dedicated Detail View
   if (showFavoritesView) {
     const totalSec = favoriteSongs.reduce((sum, s) => sum + s.durationSec, 0);
     const ownerInitial = userName.trim().charAt(0).toUpperCase() || 'R';
@@ -136,7 +194,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
           <button
             type="button"
             onClick={() => onSelectFavoritesView(false)}
-            className="inline-flex items-center gap-2 min-h-[40px] px-3 -ml-3 rounded-full bg-black/25 text-white text-xs font-medium hover:bg-black/40 transition-colors"
+            className="inline-flex items-center gap-2 min-h-[40px] px-3 -ml-3 rounded-full bg-black/25 text-white text-xs font-medium hover:bg-black/40 transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Zurück zur Bibliothek</span>
@@ -173,7 +231,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
               disabled={favoriteSongs.length === 0}
               onClick={() => favoriteSongs[0] && onPlaySong(favoriteSongs[0], favoriteSongs)}
               aria-label="Alle Lieblingssongs abspielen"
-              className="w-14 h-14 flex items-center justify-center rounded-full bg-[var(--md-primary)] text-white hover:scale-105 active:scale-95 transition-transform shadow-lg disabled:opacity-40 shrink-0"
+              className="w-14 h-14 flex items-center justify-center rounded-full bg-[var(--md-primary)] text-white hover:scale-105 active:scale-95 transition-transform shadow-lg disabled:opacity-40 shrink-0 cursor-pointer"
             >
               <Play className="w-6 h-6 fill-current ml-0.5" />
             </button>
@@ -183,7 +241,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                 disabled={favoriteSongs.length === 0}
                 onClick={() => onShufflePlay(favoriteSongs)}
                 aria-label="Lieblingssongs zufällig abspielen"
-                className="w-11 h-11 flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] hover:scale-105 transition-all disabled:opacity-40"
+                className="w-11 h-11 flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] hover:scale-105 transition-all disabled:opacity-40 cursor-pointer"
               >
                 <Shuffle className="w-6 h-6" />
               </button>
@@ -217,9 +275,12 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                     isPlaying={isPlaying}
                     isFavorite={true}
                     onPlayToggle={(s) => onPlaySong(s, favoriteSongs)}
+                    onPlayNext={onPlayNext}
+                    onAddToQueue={onAddToQueue}
                     onToggleFavorite={onToggleFavorite}
                     onAddToCollection={onAddToCollection}
                     onOpenAlbum={onOpenAlbum}
+                    onOpenArtist={onOpenArtist}
                   />
                 ))}
               </div>
@@ -230,13 +291,16 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
     );
   }
 
-  // Spotify Collection Detail View
+  // Private Playlist Detail View (with rename/edit and track reordering)
   if (activeCollection) {
-    const colSongs = activeCollection.songIds
+    const visibleSongIds = activeCollection.songIds.filter((id) => songById.has(id));
+    const colSongs = visibleSongIds
       .map((id) => songById.get(id))
       .filter((s): s is Song => Boolean(s));
     const totalSec = colSongs.reduce((sum, s) => sum + s.durationSec, 0);
-    const firstCover = colSongs[0] ? colSongs[0].coverUrl || albumById.get(colSongs[0].albumId)?.coverUrl : undefined;
+    const firstCover = colSongs[0]
+      ? colSongs[0].coverUrl || albumById.get(colSongs[0].albumId)?.coverUrl
+      : undefined;
     const ownerInitial = userName.trim().charAt(0).toUpperCase() || 'R';
 
     return (
@@ -251,7 +315,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
           <button
             type="button"
             onClick={() => onSelectCollection(null)}
-            className="inline-flex items-center gap-2 min-h-[40px] px-3 -ml-3 rounded-full bg-black/25 text-white text-xs font-medium hover:bg-black/40 transition-colors"
+            className="inline-flex items-center gap-2 min-h-[40px] px-3 -ml-3 rounded-full bg-black/25 text-white text-xs font-medium hover:bg-black/40 transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Zurück zu Playlists</span>
@@ -266,19 +330,63 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                 size="xl"
               />
             </div>
-            <div className="space-y-3 min-w-0">
+            <div className="space-y-3 min-w-0 flex-1">
               <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--md-on-surface)]">
                 <Lock className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Private Playlist</span>
               </p>
-              <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-[var(--md-on-surface)] [text-wrap:balance]">
-                {activeCollection.name}
-              </h1>
-              {activeCollection.description && (
-                <p className="text-sm text-[var(--md-on-surface-variant)] max-w-xl">
-                  {activeCollection.description}
-                </p>
+
+              {editingCollection ? (
+                <form onSubmit={handleSaveEdit} className="space-y-2.5 max-w-lg">
+                  <input
+                    type="text"
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    placeholder="Name der Playlist"
+                    aria-label="Name der Playlist"
+                    required
+                    className="w-full min-h-[42px] px-3.5 rounded-lg bg-[var(--md-surface)] border border-[var(--md-outline)] text-base font-semibold text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
+                  />
+                  <input
+                    type="text"
+                    value={editDescription}
+                    onChange={(e) => setEditDescription(e.target.value)}
+                    placeholder="Beschreibung (optional)"
+                    aria-label="Beschreibung der Playlist"
+                    className="w-full min-h-[40px] px-3.5 rounded-lg bg-[var(--md-surface)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={editSaving || !editName.trim()}
+                      className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-full bg-[var(--md-primary)] text-white text-xs font-semibold hover:opacity-92 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{editSaving ? 'Speichert...' : 'Speichern'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingCollection(false)}
+                      className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-full bg-[var(--md-surface-container)] text-xs font-medium text-[var(--md-on-surface)] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Abbrechen</span>
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <>
+                  <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-[var(--md-on-surface)] [text-wrap:balance]">
+                    {activeCollection.name}
+                  </h1>
+                  {activeCollection.description && (
+                    <p className="text-sm text-[var(--md-on-surface-variant)] max-w-xl">
+                      {activeCollection.description}
+                    </p>
+                  )}
+                </>
               )}
+
               <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--md-on-surface-variant)]">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--md-on-surface)]">
                   <span className="w-5 h-5 rounded-full bg-[var(--md-primary)] text-white inline-flex items-center justify-center text-[10px] font-bold">
@@ -301,7 +409,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
               disabled={colSongs.length === 0}
               onClick={() => colSongs[0] && onPlaySong(colSongs[0], colSongs)}
               aria-label={`Playlist abspielen: ${activeCollection.name}`}
-              className="w-14 h-14 flex items-center justify-center rounded-full bg-[var(--md-primary)] text-white hover:scale-105 active:scale-95 transition-transform shadow-lg disabled:opacity-40 shrink-0"
+              className="w-14 h-14 flex items-center justify-center rounded-full bg-[var(--md-primary)] text-white hover:scale-105 active:scale-95 transition-transform shadow-lg disabled:opacity-40 shrink-0 cursor-pointer"
             >
               <Play className="w-6 h-6 fill-current ml-0.5" />
             </button>
@@ -311,22 +419,32 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                 disabled={colSongs.length === 0}
                 onClick={() => onShufflePlay(colSongs)}
                 aria-label="Playlist zufällig abspielen"
-                className="w-11 h-11 flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] hover:scale-105 transition-all disabled:opacity-40"
+                className="w-11 h-11 flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] hover:scale-105 transition-all disabled:opacity-40 cursor-pointer"
               >
                 <Shuffle className="w-6 h-6" />
               </button>
             )}
-            <button
-              type="button"
-              onClick={async () => {
-                await onDeleteCollection(activeCollection.id);
-                onSelectCollection(null);
-              }}
-              className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-full bg-[var(--md-surface-container)] text-red-600 dark:text-red-400 text-xs font-medium hover:bg-red-500/10 whitespace-nowrap shrink-0 ml-auto"
-            >
-              <Trash2 className="w-4 h-4" />
-              <span>Playlist löschen</span>
-            </button>
+            <div className="flex items-center gap-2 ml-auto">
+              <button
+                type="button"
+                onClick={handleStartEdit}
+                className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-full bg-[var(--md-surface-container)] text-[var(--md-on-surface)] text-xs font-medium hover:bg-[var(--md-surface-container-high)] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Bearbeiten</span>
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await onDeleteCollection(activeCollection.id);
+                  onSelectCollection(null);
+                }}
+                className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-full bg-[var(--md-surface-container)] text-red-600 dark:text-red-400 text-xs font-medium hover:bg-red-500/10 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Löschen</span>
+              </button>
+            </div>
           </div>
 
           {colSongs.length === 0 ? (
@@ -356,9 +474,22 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                     isPlaying={isPlaying}
                     isFavorite={favoriteSet.has(song.id)}
                     onPlayToggle={(s) => onPlaySong(s, colSongs)}
+                    onPlayNext={onPlayNext}
+                    onAddToQueue={onAddToQueue}
                     onToggleFavorite={onToggleFavorite}
                     onRemoveFromCollection={(s) => onRemoveSongFromCollection(activeCollection.id, s.id)}
                     onOpenAlbum={onOpenAlbum}
+                    onOpenArtist={onOpenArtist}
+                    onMoveUp={
+                      idx > 0
+                        ? () => void handleMovePlaylistSong(activeCollection.id, visibleSongIds, idx, idx - 1)
+                        : undefined
+                    }
+                    onMoveDown={
+                      idx < colSongs.length - 1
+                        ? () => void handleMovePlaylistSong(activeCollection.id, visibleSongIds, idx, idx + 1)
+                        : undefined
+                    }
                   />
                 ))}
               </div>
@@ -384,7 +515,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
         <button
           type="button"
           onClick={() => setShowCreateForm((v) => !v)}
-          className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 self-start sm:self-auto"
+          className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
         >
           <FolderPlus className="w-4 h-4" />
           <span>Neue Playlist</span>
@@ -435,7 +566,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
             <button
               type="submit"
               disabled={submitting}
-              className="min-h-[44px] px-5 py-2 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92 disabled:opacity-50"
+              className="min-h-[44px] px-5 py-2 rounded-full bg-[var(--md-primary)] text-white text-sm font-medium hover:opacity-92 disabled:opacity-50 cursor-pointer"
             >
               {submitting ? 'Speichert...' : 'Playlist anlegen'}
             </button>
@@ -445,7 +576,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                 setShowCreateForm(false);
                 setFormError(null);
               }}
-              className="min-h-[44px] px-4 py-2 rounded-full text-sm font-medium text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)]"
+              className="min-h-[44px] px-4 py-2 rounded-full text-sm font-medium text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)] cursor-pointer"
             >
               Abbrechen
             </button>
@@ -458,7 +589,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
         <button
           type="button"
           onClick={() => onSelectFavoritesView(true)}
-          className="text-left p-4 rounded-lg bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container-high)] transition-colors"
+          className="text-left p-4 rounded-lg bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container-high)] transition-colors cursor-pointer"
         >
           <p className="text-xs text-[var(--md-on-surface-variant)]">Favoriten</p>
           <p className="font-display font-mono-tabular text-2xl font-bold text-[var(--md-on-surface)] mt-1">
@@ -506,7 +637,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onSelectCollection(col.id)}
-                    className="flex items-center gap-3.5 flex-1 min-w-0 text-left focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] rounded"
+                    className="flex items-center gap-3.5 flex-1 min-w-0 text-left focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] rounded cursor-pointer"
                   >
                     <ArtworkCover
                       src={coverSrc}
@@ -534,7 +665,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                       type="button"
                       onClick={() => onPlaySong(colSongs[0], colSongs)}
                       aria-label={`Playlist abspielen: ${col.name}`}
-                      className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full bg-[var(--md-primary)] text-white opacity-90 group-hover:opacity-100 hover:scale-105 transition-all shrink-0"
+                      className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full bg-[var(--md-primary)] text-white opacity-90 group-hover:opacity-100 hover:scale-105 transition-all shrink-0 cursor-pointer"
                     >
                       <Play className="w-4 h-4 fill-current ml-0.5" />
                     </button>
@@ -556,7 +687,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
             <button
               type="button"
               onClick={() => onPlaySong(favoriteSongs[0], favoriteSongs)}
-              className="text-xs font-medium text-[var(--md-primary-text)] hover:underline min-h-[44px] px-2"
+              className="text-xs font-medium text-[var(--md-primary-text)] hover:underline min-h-[44px] px-2 cursor-pointer"
             >
               Alle Favoriten abspielen
             </button>
@@ -581,9 +712,12 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                 isPlaying={isPlaying}
                 isFavorite={true}
                 onPlayToggle={(s) => onPlaySong(s, favoriteSongs)}
+                onPlayNext={onPlayNext}
+                onAddToQueue={onAddToQueue}
                 onToggleFavorite={onToggleFavorite}
                 onAddToCollection={onAddToCollection}
                 onOpenAlbum={onOpenAlbum}
+                onOpenArtist={onOpenArtist}
               />
             ))}
           </div>
@@ -604,7 +738,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
           <button
             type="button"
             onClick={onOpenSongRequest}
-            className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-full bg-[var(--md-surface-container)] text-xs font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-high)] whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-full bg-[var(--md-surface-container)] text-xs font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container-high)] whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Inbox className="w-4 h-4 text-[var(--md-primary-text)]" />
             <span>Neuen Song anfragen</span>
@@ -656,7 +790,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onCancelSongRequest(req.id)}
-                      className="min-h-[38px] px-3 rounded-lg text-xs font-medium text-[var(--md-on-surface-variant)] hover:bg-red-500/10 hover:text-red-500 whitespace-nowrap shrink-0"
+                      className="min-h-[38px] px-3 rounded-lg text-xs font-medium text-[var(--md-on-surface-variant)] hover:bg-red-500/10 hover:text-red-500 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       Zurückziehen
                     </button>

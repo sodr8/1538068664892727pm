@@ -4,31 +4,42 @@ import {
   FolderPlus,
   Heart,
   ListMusic,
+  Loader2,
   Maximize2,
   MessageSquareQuote,
+  Moon,
   PanelRight,
   Pause,
   Play,
   Repeat,
+  Repeat1,
   Shuffle,
   SkipBack,
   SkipForward,
+  Sliders,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import type { Album, Song } from '../types';
 import { detectAudioFormat, formatAudioSpec } from '../utils/audioMetadata';
 import { formatDuration } from '../utils/format';
+import type { RepeatMode } from '../utils/playbackQueue';
 import { ArtworkCover } from './ArtworkCover';
+import type { AudioToolsTab, SleepTimerMode } from './AudioToolsModal';
 
 interface PlayerBarProps {
   song: Song | null;
   album?: Album;
   isPlaying: boolean;
+  isBuffering?: boolean;
   isFavorite: boolean;
   shuffle: boolean;
-  repeat: boolean;
+  repeatMode: RepeatMode;
   rightPanelOpen: boolean;
+  rightPanelTab: 'now' | 'queue';
+  equalizerActive: boolean;
+  sleepTimerMode: SleepTimerMode;
+  sleepTimerRemainingSec: number | null;
   currentTime: number;
   duration: number;
   volume: number;
@@ -36,23 +47,30 @@ interface PlayerBarProps {
   onPrev: () => void;
   onNext: () => void;
   onToggleShuffle: () => void;
-  onToggleRepeat: () => void;
+  onCycleRepeat: () => void;
   onToggleFavorite: (song: Song) => void;
   onAddToCollection: (song: Song) => void;
   onSeek: (time: number) => void;
   onVolumeChange: (vol: number) => void;
   onOpenSheet: () => void;
-  onToggleRightPanel: () => void;
+  onSelectRightPanelTab: (tab: 'now' | 'queue') => void;
+  onOpenAudioTools: (tab?: AudioToolsTab) => void;
+  onOpenArtist?: (artistName: string) => void;
 }
 
 export const PlayerBar: React.FC<PlayerBarProps> = ({
   song,
   album,
   isPlaying,
+  isBuffering = false,
   isFavorite,
   shuffle,
-  repeat,
+  repeatMode,
   rightPanelOpen,
+  rightPanelTab,
+  equalizerActive,
+  sleepTimerMode,
+  sleepTimerRemainingSec,
   currentTime,
   duration,
   volume,
@@ -60,13 +78,15 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   onPrev,
   onNext,
   onToggleShuffle,
-  onToggleRepeat,
+  onCycleRepeat,
   onToggleFavorite,
   onAddToCollection,
   onSeek,
   onVolumeChange,
   onOpenSheet,
-  onToggleRightPanel,
+  onSelectRightPanelTab,
+  onOpenAudioTools,
+  onOpenArtist,
 }) => {
   const prevVolumeRef = useRef(0.85);
 
@@ -86,7 +106,16 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
           </span>
           <SkipForward className="w-4 h-4" />
         </div>
-        <div aria-hidden="true" />
+        <div className="flex items-center justify-end">
+          <button
+            type="button"
+            onClick={() => onOpenAudioTools('equalizer')}
+            title="Equalizer, Sleep-Timer & Tastenkürzel"
+            className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] transition-colors cursor-pointer"
+          >
+            <Sliders className="w-4 h-4" />
+          </button>
+        </div>
       </aside>
     );
   }
@@ -96,6 +125,13 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   const coverSrc = song.coverUrl || album?.coverUrl;
   const audioFormat = song.audioFormat || detectAudioFormat(song.audioUrl);
   const detailedSpec = formatAudioSpec(song, true);
+
+  const repeatLabel =
+    repeatMode === 'one'
+      ? 'Wiederholen: Titel (klicken zum Ausschalten)'
+      : repeatMode === 'all'
+        ? 'Wiederholen: Warteschlange (klicken für Titel)'
+        : 'Wiederholen: Aus (klicken für Warteschlange)';
 
   const handleToggleMute = () => {
     if (volume > 0) {
@@ -156,7 +192,9 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               aria-label={isPlaying ? 'Wiedergabe pausieren' : 'Wiedergabe starten'}
               className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full text-[var(--md-on-surface)]"
             >
-              {isPlaying ? (
+              {isBuffering ? (
+                <Loader2 className="w-5 h-5 animate-spin" />
+              ) : isPlaying ? (
                 <Pause className="w-5 h-5 fill-current" />
               ) : (
                 <Play className="w-5 h-5 fill-current ml-0.5" />
@@ -173,13 +211,13 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
       <div className="hidden md:grid grid-cols-[minmax(0,1fr)_minmax(340px,1.35fr)_minmax(0,1fr)] items-center gap-4 h-[84px] px-4 bg-[var(--md-canvas)]">
         {/* Left: Artwork + Title/Artist + Favorite/Playlist */}
         <div className="flex items-center gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={onOpenSheet}
-            aria-label={`Vollbild-Player und Songtext öffnen: ${song.title}`}
-            className="group/art flex items-center gap-3 min-w-0 text-left pr-2 transition-colors min-h-[56px]"
-          >
-            <div className="relative shrink-0">
+          <div className="flex items-center gap-3 min-w-0 pr-1">
+            <button
+              type="button"
+              onClick={onOpenSheet}
+              aria-label={`Vollbild-Player und Songtext öffnen: ${song.title}`}
+              className="group/art relative shrink-0 cursor-pointer"
+            >
               <ArtworkCover
                 src={coverSrc}
                 alt={song.title}
@@ -189,23 +227,37 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
               <span className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center opacity-0 group-hover/art:opacity-100 transition-opacity">
                 <ChevronUp className="w-3.5 h-3.5" />
               </span>
-            </div>
+            </button>
             <div className="min-w-0">
-              <p className="text-sm font-semibold text-[var(--md-on-surface)] hover:underline truncate max-w-[180px] xl:max-w-[240px]">
+              <button
+                type="button"
+                onClick={onOpenSheet}
+                className="text-sm font-semibold text-[var(--md-on-surface)] hover:underline truncate block max-w-[175px] xl:max-w-[235px] text-left cursor-pointer"
+              >
                 {song.title}
-              </p>
-              <p className="text-xs text-[var(--md-on-surface-variant)] truncate max-w-[180px] xl:max-w-[240px]">
-                {song.artist}
-              </p>
+              </button>
+              {onOpenArtist ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenArtist(song.artist)}
+                  className="text-xs text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] hover:underline truncate block max-w-[175px] xl:max-w-[235px] text-left cursor-pointer"
+                >
+                  {song.artist}
+                </button>
+              ) : (
+                <p className="text-xs text-[var(--md-on-surface-variant)] truncate max-w-[175px] xl:max-w-[235px]">
+                  {song.artist}
+                </p>
+              )}
             </div>
-          </button>
+          </div>
 
           <button
             type="button"
             onClick={() => onToggleFavorite(song)}
             aria-label={isFavorite ? `Aus Favoriten entfernen: ${song.title}` : `Zu Favoriten hinzufügen: ${song.title}`}
             aria-pressed={isFavorite}
-            className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full transition-colors shrink-0 ${
+            className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full transition-colors shrink-0 cursor-pointer ${
               isFavorite
                 ? 'text-[var(--md-primary-text)]'
                 : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
@@ -217,22 +269,24 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
           <button
             type="button"
             onClick={() => onAddToCollection(song)}
+            title="Zu Playlist hinzufügen"
             aria-label={`Zu Playlist hinzufügen: ${song.title}`}
-            className="hidden lg:flex min-w-[36px] min-h-[36px] items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] transition-colors shrink-0"
+            className="hidden lg:flex min-w-[36px] min-h-[36px] items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] transition-colors shrink-0 cursor-pointer"
           >
             <FolderPlus className="w-[18px] h-[18px]" />
           </button>
         </div>
 
-        {/* Center: Spotify Transport Buttons + Thin Scrubber */}
+        {/* Center: Transport Buttons + Thin Scrubber */}
         <div className="flex flex-col items-center justify-center gap-1 max-w-[600px] w-full mx-auto">
           <div className="flex items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={onToggleShuffle}
+              title={shuffle ? 'Zufallswiedergabe: An (S)' : 'Zufallswiedergabe: Aus (S)'}
               aria-label="Zufallswiedergabe"
               aria-pressed={shuffle}
-              className={`relative min-w-[34px] min-h-[34px] flex items-center justify-center rounded-full transition-colors ${
+              className={`relative min-w-[34px] min-h-[34px] flex items-center justify-center rounded-full transition-colors cursor-pointer ${
                 shuffle ? 'text-[var(--md-primary-text)]' : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
               }`}
             >
@@ -245,8 +299,9 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
             <button
               type="button"
               onClick={onPrev}
+              title="Vorheriger Titel (P)"
               aria-label="Vorheriger Titel"
-              className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] transition-colors"
+              className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] transition-colors cursor-pointer"
             >
               <SkipBack className="w-[18px] h-[18px] fill-current" />
             </button>
@@ -254,10 +309,13 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
             <button
               type="button"
               onClick={onTogglePlay}
+              title={isPlaying ? 'Pausieren (Leertaste)' : 'Abspielen (Leertaste)'}
               aria-label={isPlaying ? 'Wiedergabe pausieren' : 'Wiedergabe starten'}
-              className="w-8 h-8 flex items-center justify-center rounded-full bg-[var(--md-on-surface)] text-[var(--md-canvas)] hover:scale-106 active:scale-95 transition-transform"
+              className="w-8 h-8 flex items-center justify-center rounded-full bg-[var(--md-on-surface)] text-[var(--md-canvas)] hover:scale-106 active:scale-95 transition-transform cursor-pointer"
             >
-              {isPlaying ? (
+              {isBuffering ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : isPlaying ? (
                 <Pause className="w-4 h-4 fill-current" />
               ) : (
                 <Play className="w-4 h-4 fill-current ml-0.5" />
@@ -267,23 +325,31 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
             <button
               type="button"
               onClick={onNext}
+              title="Nächster Titel (N)"
               aria-label="Nächster Titel"
-              className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] transition-colors"
+              className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] transition-colors cursor-pointer"
             >
               <SkipForward className="w-[18px] h-[18px] fill-current" />
             </button>
 
             <button
               type="button"
-              onClick={onToggleRepeat}
-              aria-label="Wiederholen"
-              aria-pressed={repeat}
-              className={`relative min-w-[34px] min-h-[34px] flex items-center justify-center rounded-full transition-colors ${
-                repeat ? 'text-[var(--md-primary-text)]' : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
+              onClick={onCycleRepeat}
+              title={repeatLabel}
+              aria-label={repeatLabel}
+              aria-pressed={repeatMode !== 'off'}
+              className={`relative min-w-[34px] min-h-[34px] flex items-center justify-center rounded-full transition-colors cursor-pointer ${
+                repeatMode !== 'off'
+                  ? 'text-[var(--md-primary-text)]'
+                  : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
               }`}
             >
-              <Repeat className="w-4 h-4" />
-              {repeat && (
+              {repeatMode === 'one' ? (
+                <Repeat1 className="w-4 h-4" />
+              ) : (
+                <Repeat className="w-4 h-4" />
+              )}
+              {repeatMode !== 'off' && (
                 <span className="absolute bottom-0.5 w-1 h-1 rounded-full bg-[var(--md-primary-text)]" />
               )}
             </button>
@@ -314,29 +380,66 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
           </div>
         </div>
 
-        {/* Right: Lossless Spec + Now Playing Panel + Lyrics + Queue + Mute/Volume + Fullscreen */}
+        {/* Right: Audio Spec + Equalizer/Sleep + Now Playing + Lyrics + Queue + Volume + Fullscreen */}
         <div className="flex items-center justify-end gap-1 min-w-0">
           <span
-            className={`hidden 2xl:inline font-mono-tabular text-[11px] mr-1.5 whitespace-nowrap ${
+            className={`hidden 2xl:inline font-mono-tabular text-[11px] mr-1 whitespace-nowrap ${
               audioFormat === 'FLAC' ? 'text-[var(--md-primary-text)]' : 'text-[var(--md-on-surface-variant)]'
             }`}
           >
             {detailedSpec}
           </span>
 
+          {sleepTimerMode !== 'off' && (
+            <button
+              type="button"
+              onClick={() => onOpenAudioTools('sleep')}
+              title="Sleep-Timer aktiv – klicken zum Anpassen"
+              className="hidden lg:inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[11px] font-mono-tabular font-semibold text-[var(--md-primary-text)] bg-[var(--md-primary-container)] hover:opacity-90 transition-opacity cursor-pointer"
+            >
+              <Moon className="w-3.5 h-3.5" />
+              <span>
+                {sleepTimerMode === 'end-of-track'
+                  ? 'Titelende'
+                  : sleepTimerRemainingSec !== null
+                    ? formatDuration(sleepTimerRemainingSec)
+                    : 'An'}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={onToggleRightPanel}
+            onClick={() => onOpenAudioTools('equalizer')}
+            title="Equalizer, Sleep-Timer & Tastenkürzel (?)"
+            aria-label="Equalizer, Sleep-Timer und Tastenkürzel öffnen"
+            aria-pressed={equalizerActive}
+            className={`relative min-w-[34px] min-h-[34px] flex items-center justify-center rounded-full transition-colors cursor-pointer ${
+              equalizerActive
+                ? 'text-[var(--md-primary-text)]'
+                : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
+            }`}
+          >
+            <Sliders className="w-4 h-4" />
+            {equalizerActive && (
+              <span className="absolute bottom-0.5 w-1 h-1 rounded-full bg-[var(--md-primary-text)]" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectRightPanelTab('now')}
+            title="Aktuelle Wiedergabe Seitenleiste"
             aria-label="Aktuelle Wiedergabe Seitenleiste umschalten"
-            aria-pressed={rightPanelOpen}
-            className={`hidden xl:flex relative min-w-[34px] min-h-[34px] items-center justify-center rounded-full transition-colors ${
-              rightPanelOpen
+            aria-pressed={rightPanelOpen && rightPanelTab === 'now'}
+            className={`hidden xl:flex relative min-w-[34px] min-h-[34px] items-center justify-center rounded-full transition-colors cursor-pointer ${
+              rightPanelOpen && rightPanelTab === 'now'
                 ? 'text-[var(--md-primary-text)]'
                 : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
             }`}
           >
             <PanelRight className="w-4 h-4" />
-            {rightPanelOpen && (
+            {rightPanelOpen && rightPanelTab === 'now' && (
               <span className="absolute bottom-0.5 w-1 h-1 rounded-full bg-[var(--md-primary-text)]" />
             )}
           </button>
@@ -344,27 +447,38 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
           <button
             type="button"
             onClick={onOpenSheet}
-            aria-label="Songtext und Warteschlange öffnen"
-            className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] transition-colors"
+            title="Songtext & Vollbild-Player (L)"
+            aria-label="Songtext und Vollbild-Player öffnen"
+            className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] transition-colors cursor-pointer"
           >
             <MessageSquareQuote className="w-4 h-4" />
           </button>
 
           <button
             type="button"
-            onClick={onToggleRightPanel}
+            onClick={() => onSelectRightPanelTab('queue')}
+            title="Warteschlange anzeigen (Q)"
             aria-label="Warteschlange anzeigen"
-            className="hidden xl:flex min-w-[34px] min-h-[34px] items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] transition-colors"
+            aria-pressed={rightPanelOpen && rightPanelTab === 'queue'}
+            className={`hidden xl:flex relative min-w-[34px] min-h-[34px] items-center justify-center rounded-full transition-colors cursor-pointer ${
+              rightPanelOpen && rightPanelTab === 'queue'
+                ? 'text-[var(--md-primary-text)]'
+                : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
+            }`}
           >
             <ListMusic className="w-4 h-4" />
+            {rightPanelOpen && rightPanelTab === 'queue' && (
+              <span className="absolute bottom-0.5 w-1 h-1 rounded-full bg-[var(--md-primary-text)]" />
+            )}
           </button>
 
           <div className="hidden lg:flex items-center gap-1.5 ml-1">
             <button
               type="button"
               onClick={handleToggleMute}
+              title={volume === 0 ? 'Ton einschalten (M)' : 'Ton stummschalten (M)'}
               aria-label={volume === 0 ? 'Ton einschalten' : 'Ton stummschalten'}
-              className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] transition-colors shrink-0"
+              className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] transition-colors shrink-0 cursor-pointer"
             >
               {volume === 0 ? (
                 <VolumeX className="w-4 h-4" />
@@ -392,8 +506,9 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
           <button
             type="button"
             onClick={onOpenSheet}
+            title="Vollbild-Player öffnen (L)"
             aria-label="Vollbild-Player öffnen"
-            className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] transition-colors"
+            className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] transition-colors cursor-pointer"
           >
             <Maximize2 className="w-4 h-4" />
           </button>

@@ -649,8 +649,12 @@ async function startServer() {
     requireMediaAuth,
     express.static(UPLOADS_DIR, {
       acceptRanges: true,
+      etag: true,
+      lastModified: true,
       maxAge: '1d',
       setHeaders: (res, filePath) => {
+        res.setHeader('Cache-Control', 'private, max-age=86400');
+        res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
         const lower = filePath.toLowerCase();
         if (lower.endsWith('.flac')) {
           res.setHeader('Content-Type', 'audio/flac');
@@ -662,6 +666,10 @@ async function startServer() {
           res.setHeader('Content-Type', 'audio/ogg');
         } else if (lower.endsWith('.m4a')) {
           res.setHeader('Content-Type', 'audio/mp4');
+        } else if (lower.endsWith('.aac')) {
+          res.setHeader('Content-Type', 'audio/aac');
+        } else if (lower.endsWith('.webp')) {
+          res.setHeader('Content-Type', 'image/webp');
         }
       },
     })

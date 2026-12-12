@@ -1,5 +1,15 @@
 import React from 'react';
-import { FolderPlus, Heart, Pause, Play, Trash2 } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  FolderPlus,
+  Heart,
+  ListPlus,
+  ListStart,
+  Pause,
+  Play,
+  Trash2,
+} from 'lucide-react';
 import type { Album, Song } from '../types';
 import { detectAudioFormat } from '../utils/audioMetadata';
 import { formatDuration } from '../utils/format';
@@ -16,7 +26,12 @@ interface TrackRowProps {
   onToggleFavorite: (song: Song) => void;
   onAddToCollection?: (song: Song) => void;
   onRemoveFromCollection?: (song: Song) => void;
+  onPlayNext?: (song: Song) => void;
+  onAddToQueue?: (song: Song) => void;
   onOpenAlbum?: (albumId: string) => void;
+  onOpenArtist?: (artistName: string) => void;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
   compact?: boolean;
   showAudioSpecs?: boolean;
 }
@@ -32,7 +47,12 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   onToggleFavorite,
   onAddToCollection,
   onRemoveFromCollection,
+  onPlayNext,
+  onAddToQueue,
   onOpenAlbum,
+  onOpenArtist,
+  onMoveUp,
+  onMoveDown,
   compact = false,
   showAudioSpecs = true,
 }) => {
@@ -50,7 +70,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           : 'hover:bg-black/5 dark:hover:bg-white/[0.08]'
       }`}
     >
-      {/* Left: Index (swaps to Play/Pause on hover like Spotify Web) + Artwork + Title & Artist */}
+      {/* Left: Index (or animated 3-bar indicator) + Artwork + Title & Artist */}
       <div className="flex items-center gap-3 min-w-0">
         {!compact && typeof index === 'number' && (
           <button
@@ -59,14 +79,22 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             aria-label={
               isCurrent && isPlaying ? `Pausieren: ${song.title}` : `Abspielen: ${song.title}`
             }
-            className="hidden sm:flex w-7 h-7 items-center justify-center shrink-0 text-xs font-mono-tabular focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] rounded"
+            className="hidden sm:flex w-7 h-7 items-center justify-center shrink-0 text-xs font-mono-tabular focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] rounded cursor-pointer"
           >
             <span
-              className={`group-hover:hidden ${
+              className={`group-hover:hidden flex items-end justify-center ${
                 isCurrent ? 'text-[var(--md-primary-text)] font-bold' : 'text-[var(--md-on-surface-variant)]'
               }`}
             >
-              {isCurrent && isPlaying ? '▶' : index + 1}
+              {isCurrent ? (
+                <span className="inline-flex items-end gap-[2px] h-3.5" aria-hidden="true">
+                  <span className={`eq-bar eq-bar-1 ${!isPlaying ? 'eq-bar-paused' : ''}`} />
+                  <span className={`eq-bar eq-bar-2 ${!isPlaying ? 'eq-bar-paused' : ''}`} />
+                  <span className={`eq-bar eq-bar-3 ${!isPlaying ? 'eq-bar-paused' : ''}`} />
+                </span>
+              ) : (
+                index + 1
+              )}
             </span>
             <span className="hidden group-hover:flex items-center justify-center text-[var(--md-on-surface)]">
               {isCurrent && isPlaying ? (
@@ -84,7 +112,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           aria-label={
             isCurrent && isPlaying ? `Pausieren: ${song.title}` : `Abspielen: ${song.title}`
           }
-          className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-[4px] shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] active:scale-95 transition-transform"
+          className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-[4px] shrink-0 focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] active:scale-95 transition-transform cursor-pointer"
         >
           <ArtworkCover
             src={coverSrc}
@@ -111,7 +139,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             <button
               type="button"
               onClick={() => onPlayToggle(song)}
-              className={`text-left font-medium text-[15px] truncate hover:underline focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] ${
+              className={`text-left font-medium text-[15px] truncate hover:underline focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] cursor-pointer ${
                 isCurrent ? 'text-[var(--md-primary-text)]' : 'text-[var(--md-on-surface)]'
               }`}
             >
@@ -124,7 +152,17 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             )}
           </div>
           <div className="flex items-center gap-1.5 text-xs text-[var(--md-on-surface-variant)] truncate mt-0.5">
-            <span className="truncate">{song.artist}</span>
+            {onOpenArtist ? (
+              <button
+                type="button"
+                onClick={() => onOpenArtist(song.artist)}
+                className="truncate hover:text-[var(--md-on-surface)] hover:underline text-left cursor-pointer"
+              >
+                {song.artist}
+              </button>
+            ) : (
+              <span className="truncate">{song.artist}</span>
+            )}
             {showAudioSpecs && audioFormat === 'FLAC' && (
               <>
                 <span className="hidden sm:inline" aria-hidden="true">
@@ -155,7 +193,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenAlbum(album.id)}
-                className="truncate hover:text-[var(--md-on-surface)] hover:underline text-left"
+                className="truncate hover:text-[var(--md-on-surface)] hover:underline text-left cursor-pointer"
               >
                 {album.title}
               </button>
@@ -169,7 +207,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       )}
 
       {/* Right: Audio Spec + Actions + Duration */}
-      <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+      <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
         {!compact && (
           <div className="hidden xl:flex items-center gap-3 text-xs font-mono-tabular text-[var(--md-on-surface-variant)] mr-2">
             {showAudioSpecs && (
@@ -181,6 +219,54 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           </div>
         )}
 
+        {onPlayNext && (
+          <button
+            type="button"
+            onClick={() => onPlayNext(song)}
+            title="Als Nächstes abspielen"
+            aria-label={`Als Nächstes abspielen: ${song.title}`}
+            className="hidden sm:flex min-w-[36px] min-h-[36px] items-center justify-center rounded-full text-[var(--md-on-surface-variant)] md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 hover:text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container)] transition-all focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] cursor-pointer"
+          >
+            <ListStart className="w-4 h-4" />
+          </button>
+        )}
+
+        {onAddToQueue && (
+          <button
+            type="button"
+            onClick={() => onAddToQueue(song)}
+            title="Zur Warteschlange hinzufügen"
+            aria-label={`Zur Warteschlange hinzufügen: ${song.title}`}
+            className="hidden sm:flex min-w-[36px] min-h-[36px] items-center justify-center rounded-full text-[var(--md-on-surface-variant)] md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 hover:text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container)] transition-all focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] cursor-pointer"
+          >
+            <ListPlus className="w-4 h-4" />
+          </button>
+        )}
+
+        {onMoveUp && (
+          <button
+            type="button"
+            onClick={onMoveUp}
+            title="Nach oben verschieben"
+            aria-label={`Nach oben verschieben: ${song.title}`}
+            className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container)] transition-colors cursor-pointer"
+          >
+            <ArrowUp className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {onMoveDown && (
+          <button
+            type="button"
+            onClick={onMoveDown}
+            title="Nach unten verschieben"
+            aria-label={`Nach unten verschieben: ${song.title}`}
+            className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container)] transition-colors cursor-pointer"
+          >
+            <ArrowDown className="w-3.5 h-3.5" />
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => onToggleFavorite(song)}
@@ -190,7 +276,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
               : `Zu Favoriten hinzufügen: ${song.title}`
           }
           aria-pressed={isFavorite}
-          className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] ${
+          className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] cursor-pointer ${
             isFavorite
               ? 'text-[var(--md-primary-text)]'
               : 'text-[var(--md-on-surface-variant)] md:opacity-60 md:group-hover:opacity-100 hover:text-[var(--md-on-surface)]'
@@ -203,8 +289,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           <button
             type="button"
             onClick={() => onAddToCollection(song)}
+            title="Zu Playlist hinzufügen"
             aria-label={`Zu Playlist hinzufügen: ${song.title}`}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] md:opacity-60 md:group-hover:opacity-100 hover:text-[var(--md-on-surface)] transition-colors focus-visible:outline-2 focus-visible:outline-[var(--md-primary)]"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] md:opacity-60 md:group-hover:opacity-100 hover:text-[var(--md-on-surface)] transition-colors focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] cursor-pointer"
           >
             <FolderPlus className="w-4 h-4" />
           </button>
@@ -214,8 +301,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           <button
             type="button"
             onClick={() => onRemoveFromCollection(song)}
+            title="Aus Playlist entfernen"
             aria-label={`Aus Playlist entfernen: ${song.title}`}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:bg-red-500/10 hover:text-red-500 transition-colors focus-visible:outline-2 focus-visible:outline-[var(--md-primary)]"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-[var(--md-on-surface-variant)] hover:bg-red-500/10 hover:text-red-500 transition-colors focus-visible:outline-2 focus-visible:outline-[var(--md-primary)] cursor-pointer"
           >
             <Trash2 className="w-4 h-4" />
           </button>

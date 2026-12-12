@@ -1068,3 +1068,128 @@ test('selfUpdate USTAR extractor blocks path traversal & symlinks and handles bu
   }
 });
 
+import {
+  appendToQueue,
+  clearUpcomingQueue,
+  cycleRepeatMode,
+  getUniqueArtists,
+  insertPlayNext,
+  moveQueueItem,
+  pickNextTrack,
+  removeFromQueue,
+  sortSongs,
+} from './playbackQueue';
+import {
+  EQ_PRESETS,
+  clampEqGain,
+  findMatchingPresetId,
+  normalizeEqualizerState,
+} from './audioEqualizer';
+
+test('playbackQueue supports play-next, append, reorder, remove, clear-upcoming, 3-mode repeat, and history-aware shuffle', () => {
+  const baseQueue = [sampleSongs[0], sampleSongs[1], sampleSongs[2]];
+
+  // Play Next inserts right after currently playing track and deduplicates upcoming copies
+  const afterNext = insertPlayNext(baseQueue, 's-1', sampleSongs[2]);
+  assert.deepEqual(
+    afterNext.map((s) => s.id),
+    ['s-1', 's-3', 's-2']
+  );
+
+  // Append moves/adds song to end of upcoming queue
+  const afterAppend = appendToQueue(afterNext, 's-1', sampleSongs[3]);
+  assert.deepEqual(
+    afterAppend.map((s) => s.id),
+    ['s-1', 's-3', 's-2', 's-4']
+  );
+
+  // Move & remove items
+  const reordered = moveQueueItem(afterAppend, 3, 1);
+  assert.deepEqual(
+    reordered.map((s) => s.id),
+    ['s-1', 's-4', 's-3', 's-2']
+  );
+  const removed = removeFromQueue(reordered, 2);
+  assert.deepEqual(
+    removed.map((s) => s.id),
+    ['s-1', 's-4', 's-2']
+  );
+
+  // Clear upcoming keeps current song playing
+  const cleared = clearUpcomingQueue(removed, 's-1');
+  assert.deepEqual(
+    cleared.map((s) => s.id),
+    ['s-1']
+  );
+
+  // Repeat mode cycling: off -> all -> one -> off
+  assert.equal(cycleRepeatMode('off'), 'all');
+  assert.equal(cycleRepeatMode('all'), 'one');
+  assert.equal(cycleRepeatMode('one'), 'off');
+
+  // Sequential end-of-queue behavior
+  assert.equal(
+    pickNextTrack(baseQueue, 's-3', { shuffle: false, repeatMode: 'off', manualAdvance: false }),
+    null
+  );
+  assert.equal(
+    pickNextTrack(baseQueue, 's-3', { shuffle: false, repeatMode: 'all', manualAdvance: false })?.id,
+    's-1'
+  );
+  assert.equal(
+    pickNextTrack(baseQueue, 's-2', { shuffle: false, repeatMode: 'one', manualAdvance: false })?.id,
+    's-2'
+  );
+  assert.equal(
+    pickNextTrack(baseQueue, 's-2', { shuffle: false, repeatMode: 'one', manualAdvance: true })?.id,
+    's-3'
+  );
+
+  // Shuffle avoids recently played songs until exhausted
+  const picked = pickNextTrack(baseQueue, 's-1', {
+    shuffle: true,
+    repeatMode: 'off',
+    recentHistoryIds: ['s-1', 's-2'],
+    manualAdvance: false,
+    rng: () => 0,
+  });
+  assert.equal(picked?.id, 's-3');
+
+  // Sorting & artist aggregation
+  assert.deepEqual(
+    sortSongs(sampleSongs.slice(0, 4), 'popular').map((s) => s.id),
+    ['s-3', 's-1', 's-2', 's-4']
+  );
+  assert.deepEqual(
+    sortSongs(sampleSongs.slice(0, 4), 'title').map((s) => s.id),
+    ['s-1', 's-4', 's-3', 's-2']
+  );
+
+  const artists = getUniqueArtists(sampleSongs.slice(0, 4), sampleAlbums);
+  assert.equal(artists.length, 2);
+  assert.equal(artists[0].name, 'Milo Brenner');
+  assert.equal(artists[0].songCount, 2);
+  assert.equal(artists[0].totalPlayCount, 28);
+});
+
+test('audioEqualizer clamps dB gains, normalizes stored state, and detects presets', () => {
+  assert.equal(clampEqGain(20), 12);
+  assert.equal(clampEqGain(-18.4), -12);
+  assert.equal(clampEqGain(3.26), 3.5);
+  assert.equal(clampEqGain(Number.NaN), 0);
+
+  const normalized = normalizeEqualizerState({
+    enabled: true,
+    presetId: 'bass',
+    gains: [15, -14, 1.2, 0, 2.7],
+  });
+  assert.equal(normalized.enabled, true);
+  assert.deepEqual(normalized.gains, [12, -12, 1, 0, 2.5]);
+
+  const vocalPreset = EQ_PRESETS.find((p) => p.id === 'vocal');
+  assert.ok(vocalPreset);
+  assert.equal(findMatchingPresetId([...vocalPreset.gains]), 'vocal');
+  assert.equal(findMatchingPresetId([1, 2, 3, 4, 5]), 'custom');
+});
+
+
