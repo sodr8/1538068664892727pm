@@ -2,15 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { formatDuration, formatLrcTimestamp, formatTotalRuntime } from './format';
 import {
+  decodeLyricsBytes,
   detectAndRepairLrcIssues,
   extractLrcMetadata,
   getActiveLyricIndex,
+  getActiveWordIndex,
+  normalizeLyricsText,
   parseLyrics,
   repairLrcDuplicateTags,
 } from './lyrics';
 import {
   buildDumpAudioCandidate,
+  buildDumpDuplicateSignature,
   buildDumpLrcCandidate,
+  findMatchingExistingSong,
   isSupportedAudioFile,
   isSupportedLyricsFile,
   matchDumpFiles,
@@ -1191,5 +1196,171 @@ test('audioEqualizer clamps dB gains, normalizes stored state, and detects prese
   assert.equal(findMatchingPresetId([...vocalPreset.gains]), 'vocal');
   assert.equal(findMatchingPresetId([1, 2, 3, 4, 5]), 'custom');
 });
+
+test('decodeLyricsBytes handles UTF-8 BOM, UTF-16 LE BOM, and legacy Windows-1252 umlauts', () => {
+  // UTF-8 with BOM
+  const utf8Bom = Buffer.concat([
+    Buffer.from([0xef, 0xbb, 0xbf]),
+    Buffer.from('[00:01.00]Über den Dächern', 'utf-8'),
+  ]);
+  assert.equal(decodeLyricsBytes(utf8Bom), '[00:01.00]Über den Dächern');
+
+  // UTF-16 LE with BOM
+  const utf16LeBom = Buffer.concat([
+    Buffer.from([0xff, 0xfe]),
+    Buffer.from('[00:02.50]Straße im Regen', 'utf16le'),
+  ]);
+  assert.equal(decodeLyricsBytes(utf16LeBom), '[00:02.50]Straße im Regen');
+
+  // Windows-1252 / Latin-1 bytes for "Nächte & Grüße" (ä=0xE4, ü=0xFC, ß=0xDF)
+  const win1252 = Uint8Array.from([
+    ...Array.from('[00:03.00]N').map((c) => c.charCodeAt(0)),
+    0xe4,
+    ...Array.from('chte & Gr').map((c) => c.charCodeAt(0)),
+    0xfc,
+    0xdf,
+    0x65,
+  ]);
+  assert.equal(decodeLyricsBytes(win1252), '[00:03.00]Nächte & Grüße');
+});
+
+test('enhanced LRC parser applies [offset], parses [hh:mm:ss.xx], decodes HTML entities, groups bilingual lines, and preserves instrumental breaks', () => {
+  const complexLrc = [
+    '[offset:+500]',
+    '[00:02.50]Don&apos;t stop &amp; keep moving',
+    '[00:02.50]Hör nicht auf &amp; bleib in Bewegung',
+    '[00:10.00]',
+    '［00:18,25］Fullwidth &amp; Komma',
+    '[01:02:05.50]Lange Aufnahme',
+  ].join('\n');
+
+  const parsed = parseLyrics(complexLrc);
+  assert.equal(parsed.isSynced, true);
+  assert.equal(parsed.offsetMs, 500);
+  assert.equal(parsed.lines.length, 4);
+
+  // [offset:+500] shifts timestamps 0.5s earlier
+  assert.equal(parsed.lines[0].timeSec, 2.0);
+  assert.equal(parsed.lines[0].text, "Don't stop & keep moving");
+  assert.deepEqual(parsed.lines[0].secondaryTexts, ['Hör nicht auf & bleib in Bewegung']);
+
+  // Empty timestamp between vocals becomes an instrumental break marker
+  assert.equal(parsed.lines[1].isInstrumental, true);
+  assert.equal(parsed.lines[1].timeSec, 9.5);
+
+  // Fullwidth brackets + comma decimals normalized
+  assert.equal(parsed.lines[2].timeSec, 17.75);
+  assert.equal(parsed.lines[2].text, 'Fullwidth & Komma');
+
+  // [hh:mm:ss.xx] parsed accurately (62m 5.5s - 0.5s offset = 3725s)
+  assert.equal(parsed.lines[3].timeSec, 3725);
+  assert.equal(parsed.lines[3].text, 'Lange Aufnahme');
+
+  // User shift delays or advances active line lookup
+  assert.equal(getActiveLyricIndex(parsed.lines, 2.1, 0), 0);
+  assert.equal(getActiveLyricIndex(parsed.lines, 2.1, 1.0), -1);
+  assert.equal(getActiveLyricIndex(parsed.lines, 3.1, 1.0), 0);
+});
+
+test('Dump-Upload duplicate detection matches existing songs cleanly without false positives across artists', () => {
+  const catalog = [
+    { id: 's-1', artist: 'Klara Vogt', title: 'Betonlicht', durationSec: 195 },
+    { id: 's-2', artist: 'Café Nord', title: "Don't Wait", durationSec: 210 },
+    { id: 's-3', artist: 'Unbekannter Interpret', title: 'Rohschnitt Demo', durationSec: 140 },
+  ];
+
+  // Exact + case/punctuation/diacritic/apostrophe variants match
+  assert.equal(
+    findMatchingExistingSong({ artist: 'klara_vogt', title: 'BETONLICHT' }, catalog)?.id,
+    's-1'
+  );
+  assert.equal(
+    findMatchingExistingSong({ artist: 'Cafe Nord', title: 'Don’t Wait!' }, catalog)?.id,
+    's-2'
+  );
+
+  // Different artist with same title must NOT collide
+  assert.equal(
+    findMatchingExistingSong({ artist: 'Anderer Artist', title: 'Betonlicht' }, catalog),
+    null
+  );
+
+  // Artistless tracks match only artistless tracks with compatible duration
+  assert.equal(
+    findMatchingExistingSong(
+      { artist: 'Unbekannter Interpret', title: 'Rohschnitt_Demo', durationSec: 141 },
+      catalog
+    )?.id,
+    's-3'
+  );
+  assert.equal(
+    findMatchingExistingSong(
+      { artist: 'Unbekannter Interpret', title: 'Rohschnitt Demo', durationSec: 240 },
+      catalog
+    ),
+    null
+  );
+
+  // Batch duplicate signature normalizes consistently
+  assert.equal(
+    buildDumpDuplicateSignature('Klara Vogt', 'Betonlicht'),
+    buildDumpDuplicateSignature('klara_vogt', 'Betonlicht!')
+  );
+});
+
+test('LRC A2-Extension (Enhanced LRC) preserves word/syllable timestamps, repairs malformed tags, and resolves active words', () => {
+  const a2Lrc = [
+    '[offset:+200]',
+    '[00:10.00][01:10.00]<<00:10,00>><00:10.00>Hallo ＜00:10.50＞Welt<00:11.10>',
+    '[00:20.00]Win<00:20.30>ter<00:20.60>nacht',
+  ].join('\n');
+
+  // Repair fixes nested/comma/fullwidth/duplicate tags while KEEPING valid A2 `<mm:ss.xx>` tags
+  const normalized = normalizeLyricsText(a2Lrc);
+  assert.ok(normalized.includes('<00:10.00>Hallo <00:10.50>Welt<00:11.10>'));
+  assert.ok(normalized.includes('Win<00:20.30>ter<00:20.60>nacht'));
+
+  const parsed = parseLyrics(a2Lrc);
+  assert.equal(parsed.isSynced, true);
+  assert.equal(parsed.isEnhanced, true);
+  assert.equal(parsed.lines.length, 3);
+
+  // First occurrence of chorus: offset +200ms shifts all timestamps -0.2s
+  const line0 = parsed.lines[0];
+  assert.equal(line0.text, 'Hallo Welt');
+  assert.ok(line0.words);
+  assert.equal(line0.words.length, 2);
+  assert.equal(line0.words[0].text, 'Hallo ');
+  assert.equal(Math.round(line0.words[0].timeSec * 100), 980);
+  assert.equal(Math.round((line0.words[0].endTimeSec ?? 0) * 100), 1030);
+  assert.equal(line0.words[1].text, 'Welt');
+  assert.equal(Math.round(line0.words[1].timeSec * 100), 1030);
+  assert.equal(Math.round((line0.words[1].endTimeSec ?? 0) * 100), 1090);
+
+  // Syllable-level line preserves exact word join without stray spaces
+  const line1 = parsed.lines[1];
+  assert.equal(line1.text, 'Winternacht');
+  assert.deepEqual(
+    line1.words?.map((w) => w.text),
+    ['Win', 'ter', 'nacht']
+  );
+  assert.equal(Math.round((line1.words?.[0].timeSec ?? 0) * 100), 1980);
+  assert.equal(Math.round((line1.words?.[1].timeSec ?? 0) * 100), 2010);
+  assert.equal(Math.round((line1.words?.[2].timeSec ?? 0) * 100), 2040);
+
+  // Second occurrence of multi-timestamp chorus shifts A2 word timestamps by +60s
+  const line2 = parsed.lines[2];
+  assert.equal(line2.text, 'Hallo Welt');
+  assert.equal(Math.round((line2.words?.[0].timeSec ?? 0) * 100), 6980);
+  assert.equal(Math.round((line2.words?.[1].timeSec ?? 0) * 100), 7030);
+
+  // Active word lookup with and without user timing shift
+  assert.equal(getActiveWordIndex(line0.words, 9.5), -1);
+  assert.equal(getActiveWordIndex(line0.words, 9.9), 0);
+  assert.equal(getActiveWordIndex(line0.words, 10.4), 1);
+  assert.equal(getActiveWordIndex(line0.words, 10.4, 0.5), 0);
+});
+
+
 
 

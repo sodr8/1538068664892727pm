@@ -22,7 +22,7 @@ import {
   type ParsedAudioCover,
   type ParsedAudioTags,
 } from './src/utils/audioMetadata';
-import { extractLrcMetadata, normalizeLyricsText } from './src/utils/lyrics';
+import { decodeLyricsBytes, extractLrcMetadata, normalizeLyricsText } from './src/utils/lyrics';
 import { sortSongRequests } from './src/utils/songRequests';
 import { ensureSynthesizedTrack } from './src/server/audioSynth';
 import {
@@ -1035,7 +1035,7 @@ async function startServer() {
       if (lrcFile) {
         const lrcPath = path.join(UPLOADS_DIR, lrcFile.filename);
         try {
-          lrcFileText = normalizeLyricsText(fs.readFileSync(lrcPath, 'utf-8')).trim();
+          lrcFileText = normalizeLyricsText(decodeLyricsBytes(fs.readFileSync(lrcPath))).trim();
         } finally {
           fs.rmSync(lrcPath, { force: true });
         }
@@ -1277,7 +1277,7 @@ async function startServer() {
       if (req.file) {
         const lrcPath = path.join(UPLOADS_DIR, req.file.filename);
         try {
-          song.lyrics = normalizeLyricsText(fs.readFileSync(lrcPath, 'utf-8')).trim();
+          song.lyrics = normalizeLyricsText(decodeLyricsBytes(fs.readFileSync(lrcPath))).trim();
         } finally {
           fs.rmSync(lrcPath, { force: true });
         }

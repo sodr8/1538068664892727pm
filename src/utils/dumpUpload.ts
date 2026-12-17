@@ -118,6 +118,81 @@ export function buildArtistTitlePairKey(artist?: string, title?: string): string
   return `${normalizeMatchToken(artist!)}:::${normalizeMatchToken(title!)}`;
 }
 
+export interface ExistingSongSignature {
+  id: string;
+  artist: string;
+  title: string;
+  durationSec?: number;
+}
+
+export function normalizeDuplicateToken(value: string): string {
+  return normalizeMatchToken(value)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’`´]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function buildDumpDuplicateSignature(artist?: string, title?: string): string | null {
+  if (isPlaceholderTag(title, 'title')) return null;
+  const normTitle = normalizeDuplicateToken(title!);
+  if (!normTitle) return null;
+  if (isPlaceholderTag(artist, 'artist')) {
+    return `__unknown_artist__:::${normTitle}`;
+  }
+  const normArtist = normalizeDuplicateToken(artist!);
+  if (!normArtist) return null;
+  return `${normArtist}:::${normTitle}`;
+}
+
+/**
+ * Checks whether a Dump-Upload track candidate already exists in the catalog.
+ * Matches by normalized artist + title (case-, diacritic-, and punctuation-insensitive).
+ * When the candidate artist is a placeholder ("Unbekannter Interpret"), only matches
+ * existing tracks that also lack a real artist (and match duration within 3s if known)
+ * so tracks from different artists sharing a title never collide.
+ */
+export function findMatchingExistingSong<TSong extends ExistingSongSignature>(
+  candidate: { artist?: string; title?: string; durationSec?: number },
+  existingSongs: TSong[]
+): TSong | null {
+  if (isPlaceholderTag(candidate.title, 'title')) return null;
+  const candTitle = normalizeDuplicateToken(candidate.title!);
+  if (!candTitle) return null;
+
+  const candHasRealArtist = !isPlaceholderTag(candidate.artist, 'artist');
+  const candArtist = candHasRealArtist ? normalizeDuplicateToken(candidate.artist!) : '';
+
+  for (const song of existingSongs) {
+    const songTitle = normalizeDuplicateToken(song.title);
+    if (!songTitle || songTitle !== candTitle) continue;
+
+    const songHasRealArtist = !isPlaceholderTag(song.artist, 'artist');
+    if (candHasRealArtist && songHasRealArtist) {
+      if (normalizeDuplicateToken(song.artist) === candArtist) {
+        return song;
+      }
+    } else if (!candHasRealArtist && !songHasRealArtist) {
+      if (
+        candidate.durationSec &&
+        candidate.durationSec > 0 &&
+        song.durationSec &&
+        song.durationSec > 0
+      ) {
+        if (Math.abs(candidate.durationSec - song.durationSec) <= 3) {
+          return song;
+        }
+      } else {
+        return song;
+      }
+    }
+  }
+
+  return null;
+}
+
 export function buildDumpAudioCandidate<TFile extends FileLike>(
   id: string,
   file: TFile,

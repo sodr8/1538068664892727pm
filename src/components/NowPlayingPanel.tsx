@@ -14,7 +14,7 @@ import {
 import type { Album, Song } from '../types';
 import { formatAudioSpec } from '../utils/audioMetadata';
 import { formatDuration } from '../utils/format';
-import { getActiveLyricIndex, parseLyrics } from '../utils/lyrics';
+import { getActiveLyricIndex, getActiveWordIndex, parseLyrics } from '../utils/lyrics';
 import { ArtworkCover } from './ArtworkCover';
 
 interface NowPlayingPanelProps {
@@ -258,14 +258,50 @@ export const NowPlayingPanel: React.FC<NowPlayingPanelProps> = ({
                 Keine synchronen Lyrics hinterlegt.
               </p>
             ) : (
-              <div className="space-y-1 text-sm leading-snug">
+              <div className="space-y-1.5 text-sm leading-snug">
                 {previewLines.map((line, i) => {
                   const realIdx = parsedLyrics.lines.indexOf(line);
                   const active = parsedLyrics.isSynced && realIdx === activeLyricIdx;
                   const clickable = line.timeSec !== null;
+                  const content = line.isInstrumental ? (
+                    <span className="tracking-widest opacity-60" aria-label="Instrumentalpause">
+                      ♪ · · ·
+                    </span>
+                  ) : (
+                    <>
+                      {active && line.words && line.words.length > 0 ? (
+                        <span className="block break-words">
+                          {(() => {
+                            const activeWordIdx = getActiveWordIndex(line.words, currentTime);
+                            return line.words.map((word, wIdx) => (
+                              <span
+                                key={`${wIdx}-${word.timeSec}`}
+                                className={
+                                  wIdx === activeWordIdx
+                                    ? 'text-[var(--md-primary-text)]'
+                                    : wIdx < activeWordIdx
+                                      ? 'text-[var(--md-on-surface)]'
+                                      : 'opacity-45'
+                                }
+                              >
+                                {word.text}
+                              </span>
+                            ));
+                          })()}
+                        </span>
+                      ) : (
+                        <span className="block break-words">{line.text}</span>
+                      )}
+                      {line.secondaryTexts && line.secondaryTexts.length > 0 && (
+                        <span className="block text-xs opacity-75 font-normal break-words">
+                          {line.secondaryTexts[0]}
+                        </span>
+                      )}
+                    </>
+                  );
                   return clickable ? (
                     <button
-                      key={`${i}-${line.text}`}
+                      key={`${i}-${line.timeSec ?? 'plain'}-${line.text}`}
                       type="button"
                       onClick={() => line.timeSec !== null && onSeek(line.timeSec)}
                       className={`w-full text-left rounded px-1.5 py-0.5 -mx-1.5 hover:bg-[var(--md-surface-container)] transition-colors cursor-pointer ${
@@ -274,10 +310,10 @@ export const NowPlayingPanel: React.FC<NowPlayingPanelProps> = ({
                           : 'text-[var(--md-on-surface-variant)]'
                       }`}
                     >
-                      {line.text}
+                      {content}
                     </button>
                   ) : (
-                    <p
+                    <div
                       key={`${i}-${line.text}`}
                       className={
                         active
@@ -285,8 +321,8 @@ export const NowPlayingPanel: React.FC<NowPlayingPanelProps> = ({
                           : 'text-[var(--md-on-surface-variant)]'
                       }
                     >
-                      {line.text}
-                    </p>
+                      {content}
+                    </div>
                   );
                 })}
               </div>

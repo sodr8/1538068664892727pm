@@ -11,6 +11,8 @@ import {
   Lock,
   Pencil,
   Play,
+  Plus,
+  Search,
   Shuffle,
   Trash2,
   X,
@@ -105,6 +107,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
   const [editName, setEditName] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [editSaving, setEditSaving] = useState(false);
+  const [playlistAddQuery, setPlaylistAddQuery] = useState('');
 
   const songById = useMemo(() => new Map(songs.map((s) => [s.id, s])), [songs]);
   const albumById = useMemo(() => new Map(albums.map((a) => [a.id, a])), [albums]);
@@ -121,6 +124,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
 
   useEffect(() => {
     setEditingCollection(false);
+    setPlaylistAddQuery('');
   }, [selectedCollectionId]);
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
@@ -449,7 +453,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
 
           {colSongs.length === 0 ? (
             <div className="py-12 px-6 text-center rounded-lg bg-[var(--md-surface-container-low)] text-sm text-[var(--md-on-surface-variant)]">
-              Diese Playlist enthält noch keine Titel. Nutze das Plus-Symbol neben einem Song, um Titel hinzuzufügen.
+              Diese Playlist enthält noch keine Titel. Nutze die Titelsuche unten oder das Plus-Symbol neben einem Song.
             </div>
           ) : (
             <div>
@@ -495,6 +499,104 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
               </div>
             </div>
           )}
+
+          {/* Live Track Search to Add Songs Directly */}
+          {(() => {
+            const visibleSet = new Set(visibleSongIds);
+            const q = playlistAddQuery.trim().toLowerCase();
+            const searchMatches = q
+              ? songs
+                  .filter((song) => {
+                    const albTitle = albumById.get(song.albumId)?.title.toLowerCase() ?? '';
+                    return (
+                      song.title.toLowerCase().includes(q) ||
+                      song.artist.toLowerCase().includes(q) ||
+                      albTitle.includes(q)
+                    );
+                  })
+                  .slice(0, 12)
+              : [];
+
+            return (
+              <section className="pt-4 border-t border-[var(--md-outline)] dark:border-white/[0.08] space-y-3">
+                <h2 className="font-display text-base font-bold text-[var(--md-on-surface)]">
+                  Titel suchen &amp; hinzufügen
+                </h2>
+                <div className="relative max-w-md">
+                  <Search
+                    className="w-4 h-4 text-[var(--md-on-surface-variant)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={playlistAddQuery}
+                    onChange={(e) => setPlaylistAddQuery(e.target.value)}
+                    placeholder="Nach Titel, Interpret oder Album suchen..."
+                    aria-label="Titel für Playlist suchen"
+                    className="w-full min-h-[42px] pl-10 pr-4 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
+                  />
+                </div>
+
+                {q && (
+                  searchMatches.length === 0 ? (
+                    <p className="text-xs text-[var(--md-on-surface-variant)] py-3">
+                      Keine passenden Titel für „{playlistAddQuery.trim()}“ gefunden.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-[var(--md-outline)] border border-[var(--md-outline)] rounded-xl bg-[var(--md-surface-container-low)] overflow-hidden">
+                      {searchMatches.map((song) => {
+                        const alb = albumById.get(song.albumId);
+                        const alreadyIn = visibleSet.has(song.id);
+                        return (
+                          <div
+                            key={song.id}
+                            className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <ArtworkCover
+                                src={song.coverUrl || alb?.coverUrl}
+                                alt={song.title}
+                                accentHue={alb?.accentHue}
+                                size="xs"
+                              />
+                              <div className="min-w-0">
+                                <p className="font-medium text-[var(--md-on-surface)] truncate">
+                                  {song.title}
+                                </p>
+                                <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
+                                  {song.artist}
+                                  {alb ? ` · ${alb.title}` : ''}
+                                </p>
+                              </div>
+                            </div>
+                            {alreadyIn ? (
+                              <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400 shrink-0">
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Enthalten</span>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onUpdateCollection(activeCollection.id, {
+                                    songIds: [...visibleSongIds, song.id],
+                                  })
+                                }
+                                className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-full bg-[var(--md-on-surface)] text-[var(--md-canvas)] hover:opacity-90 text-xs font-medium shrink-0 cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Hinzufügen</span>
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                )}
+              </section>
+            );
+          })()}
         </div>
       </div>
     );

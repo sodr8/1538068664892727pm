@@ -24,7 +24,7 @@ import {
 import type { Album, Song } from '../types';
 import { formatAudioSpec } from '../utils/audioMetadata';
 import { formatDuration } from '../utils/format';
-import { getActiveLyricIndex, parseLyrics } from '../utils/lyrics';
+import { getActiveLyricIndex, getActiveWordIndex, parseLyrics, type LyricLine } from '../utils/lyrics';
 import type { RepeatMode } from '../utils/playbackQueue';
 import { ArtworkCover } from './ArtworkCover';
 import type { AudioToolsTab, SleepTimerMode } from './AudioToolsModal';
@@ -101,19 +101,97 @@ export const NowPlayingSheet: React.FC<NowPlayingSheetProps> = ({
   const [rightTab, setRightTab] = useState<'lyrics' | 'queue'>('lyrics');
   const [lyricsFullscreen, setLyricsFullscreen] = useState(false);
   const [autoScrollPaused, setAutoScrollPaused] = useState(false);
+  const [lyricShiftSec, setLyricShiftSec] = useState(0);
+  const [smoothTime, setSmoothTime] = useState(currentTime);
 
   const lyricsContainerRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
   const programmaticScrollRef = useRef(false);
   const pauseTimerRef = useRef<number | null>(null);
+  const clockSyncRef = useRef<{ baseTime: number; capturedAtMs: number }>({
+    baseTime: currentTime,
+    capturedAtMs: typeof performance !== 'undefined' ? performance.now() : 0,
+  });
 
   const albumById = useMemo(() => new Map(albums.map((a) => [a.id, a])), [albums]);
 
   const parsedLyrics = useMemo(() => parseLyrics(song?.lyrics ?? ''), [song?.lyrics]);
+
+  useEffect(() => {
+    clockSyncRef.current = {
+      baseTime: currentTime,
+      capturedAtMs: performance.now(),
+    };
+    setSmoothTime(currentTime);
+  }, [currentTime, song?.id]);
+
+  useEffect(() => {
+    if (!open || !isPlaying || !parsedLyrics.isEnhanced || rightTab !== 'lyrics') {
+      return;
+    }
+    let rafId = 0;
+    const tick = () => {
+      const elapsedSec = (performance.now() - clockSyncRef.current.capturedAtMs) / 1000;
+      const interpolated = clockSyncRef.current.baseTime + Math.min(0.35, Math.max(0, elapsedSec));
+      setSmoothTime(interpolated);
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [open, isPlaying, parsedLyrics.isEnhanced, rightTab]);
+
+  const lyricClockSec = parsedLyrics.isEnhanced ? smoothTime : currentTime;
+
   const activeLyricIdx = useMemo(() => {
     if (!parsedLyrics.isSynced) return -1;
-    return getActiveLyricIndex(parsedLyrics.lines, currentTime);
-  }, [parsedLyrics, currentTime]);
+    return getActiveLyricIndex(parsedLyrics.lines, lyricClockSec, lyricShiftSec);
+  }, [parsedLyrics, lyricClockSec, lyricShiftSec]);
+
+  const renderLyricPrimaryText = (line: LyricLine, isActive: boolean) => {
+    if (!isActive || !line.words || line.words.length === 0) {
+      return <span className="block">{line.text}</span>;
+    }
+    const activeWordIdx = getActiveWordIndex(line.words, lyricClockSec, lyricShiftSec);
+    const effectivePlayhead = lyricClockSec - lyricShiftSec;
+    return (
+      <span className="block">
+        {line.words.map((word, wIdx) => {
+          const isCurrentWord =
+            wIdx === activeWordIdx &&
+            (word.endTimeSec === null || effectivePlayhead <= word.endTimeSec + 0.08);
+          const isSung =
+            wIdx < activeWordIdx ||
+            (wIdx === activeWordIdx && word.endTimeSec !== null && effectivePlayhead > word.endTimeSec + 0.08);
+          return (
+            <span
+              key={`${wIdx}-${word.timeSec}`}
+              className={`transition-colors duration-150 ${
+                isCurrentWord
+                  ? 'text-[var(--md-primary-text)]'
+                  : isSung
+                    ? 'text-[var(--md-on-surface)]'
+                    : 'text-[var(--md-on-surface)] opacity-45'
+              }`}
+            >
+              {word.text}
+            </span>
+          );
+        })}
+      </span>
+    );
+  };
+
+  const adjustLyricShift = (deltaSec: number) => {
+    setLyricShiftSec((prev) => {
+      const next = Math.round((prev + deltaSec) * 100) / 100;
+      return Math.max(-10, Math.min(10, next));
+    });
+  };
+
+  const formattedLyricShift =
+    lyricShiftSec === 0
+      ? 'Sync'
+      : `${lyricShiftSec > 0 ? '+' : ''}${lyricShiftSec.toFixed(2).replace('.', ',').replace(/,00$/, '')}s`;
 
   const pauseAutoScrollTemporarily = () => {
     setAutoScrollPaused(true);
@@ -166,6 +244,7 @@ export const NowPlayingSheet: React.FC<NowPlayingSheetProps> = ({
 
   useEffect(() => {
     resumeAutoScroll();
+    setLyricShiftSec(0);
     if (lyricsContainerRef.current) {
       lyricsContainerRef.current.scrollTo({ top: 0, behavior: 'auto' });
     }
@@ -302,6 +381,43 @@ export const NowPlayingSheet: React.FC<NowPlayingSheetProps> = ({
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
+                {parsedLyrics.isSynced && (
+                  <div
+                    className="inline-flex items-center rounded-full bg-[var(--md-surface-container)] p-0.5 text-xs"
+                    aria-label="Songtext-Timing feinjustieren"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => adjustLyricShift(-0.25)}
+                      title="Songtext 0,25 s früher"
+                      aria-label="Songtext 0,25 Sekunden früher"
+                      className="min-w-[28px] min-h-[28px] px-1.5 rounded-full text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] hover:text-[var(--md-on-surface)] font-mono-tabular cursor-pointer"
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLyricShiftSec(0)}
+                      title="Timing-Versatz zurücksetzen"
+                      className={`min-h-[28px] px-2 rounded-full font-mono-tabular text-[11px] font-medium cursor-pointer ${
+                        lyricShiftSec !== 0
+                          ? 'text-[var(--md-primary-text)]'
+                          : 'text-[var(--md-on-surface-variant)]'
+                      }`}
+                    >
+                      {formattedLyricShift}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => adjustLyricShift(0.25)}
+                      title="Songtext 0,25 s später"
+                      aria-label="Songtext 0,25 Sekunden später"
+                      className="min-w-[28px] min-h-[28px] px-1.5 rounded-full text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] hover:text-[var(--md-on-surface)] font-mono-tabular cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+                )}
                 {parsedLyrics.isSynced && autoScrollPaused && activeLyricIdx >= 0 && (
                   <button
                     type="button"
@@ -348,9 +464,11 @@ export const NowPlayingSheet: React.FC<NowPlayingSheetProps> = ({
                     const isActive = parsedLyrics.isSynced && idx === activeLyricIdx;
                     const isPast = parsedLyrics.isSynced && activeLyricIdx >= 0 && idx < activeLyricIdx;
                     const clickable = line.timeSec !== null;
+                    const displayTime =
+                      line.timeSec !== null ? Math.max(0, line.timeSec + lyricShiftSec) : null;
                     return (
                       <button
-                        key={`${idx}-${line.text}`}
+                        key={`${idx}-${line.timeSec ?? 'plain'}-${line.text}`}
                         ref={(el) => {
                           if (el) lineRefs.current.set(idx, el);
                           else lineRefs.current.delete(idx);
@@ -358,27 +476,53 @@ export const NowPlayingSheet: React.FC<NowPlayingSheetProps> = ({
                         type="button"
                         disabled={!clickable}
                         onClick={() => {
-                          if (line.timeSec !== null) {
+                          if (displayTime !== null) {
                             resumeAutoScroll();
-                            onSeek(line.timeSec);
+                            onSeek(displayTime);
                           }
                         }}
-                        className={`w-full text-left px-4 py-3 rounded-2xl transition-all duration-300 ${
+                        className={`w-full text-left px-4 py-3 rounded-2xl transition-all duration-300 flex items-baseline gap-3 ${
                           clickable ? 'cursor-pointer hover:bg-[var(--md-surface-container-low)]' : 'cursor-default'
                         } ${
-                          isActive
-                            ? 'bg-[var(--md-primary-container)]/75 text-[var(--md-on-surface)] font-display text-2xl sm:text-3xl font-bold scale-[1.01]'
-                            : isPast
-                              ? 'text-[var(--md-on-surface-variant)] opacity-55 text-lg sm:text-2xl font-medium'
-                              : 'text-[var(--md-on-surface-variant)] opacity-80 text-lg sm:text-2xl font-medium'
+                          line.isInstrumental
+                            ? isActive
+                              ? 'bg-[var(--md-surface-container)]/70 text-[var(--md-primary-text)] text-lg sm:text-xl font-medium'
+                              : 'text-[var(--md-on-surface-variant)] opacity-45 text-base sm:text-lg'
+                            : isActive
+                              ? 'bg-[var(--md-primary-container)]/75 text-[var(--md-on-surface)] font-display text-2xl sm:text-3xl font-bold scale-[1.01]'
+                              : isPast
+                                ? 'text-[var(--md-on-surface-variant)] opacity-55 text-lg sm:text-2xl font-medium'
+                                : 'text-[var(--md-on-surface-variant)] opacity-80 text-lg sm:text-2xl font-medium'
                         }`}
                       >
-                        {line.timeSec !== null && (
-                          <span className="font-mono-tabular text-xs opacity-60 mr-3 align-middle">
-                            {formatDuration(line.timeSec)}
+                        {displayTime !== null && (
+                          <span className="font-mono-tabular text-xs opacity-60 shrink-0 w-10">
+                            {formatDuration(displayTime)}
                           </span>
                         )}
-                        <span>{line.text}</span>
+                        <span className="min-w-0 flex-1 whitespace-pre-wrap break-words leading-snug">
+                          {line.isInstrumental ? (
+                            <span className="tracking-widest" aria-label="Instrumentalpause">
+                              ♪ · · ·
+                            </span>
+                          ) : (
+                            <>
+                              {renderLyricPrimaryText(line, isActive)}
+                              {line.secondaryTexts && line.secondaryTexts.length > 0 && (
+                                <span className="block mt-1 space-y-0.5">
+                                  {line.secondaryTexts.map((sub, subIdx) => (
+                                    <span
+                                      key={subIdx}
+                                      className="block text-sm sm:text-lg font-sans font-normal opacity-80"
+                                    >
+                                      {sub}
+                                    </span>
+                                  ))}
+                                </span>
+                              )}
+                            </>
+                          )}
+                        </span>
                       </button>
                     );
                   })}
@@ -651,6 +795,43 @@ export const NowPlayingSheet: React.FC<NowPlayingSheetProps> = ({
 
                 {rightTab === 'lyrics' ? (
                   <div className="flex items-center gap-1.5 shrink-0">
+                    {parsedLyrics.isSynced && (
+                      <div
+                        className="hidden sm:inline-flex items-center rounded-full bg-[var(--md-surface-container)] p-0.5 text-xs"
+                        aria-label="Songtext-Timing feinjustieren"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => adjustLyricShift(-0.25)}
+                          title="Songtext 0,25 s früher"
+                          aria-label="Songtext 0,25 Sekunden früher"
+                          className="min-w-[26px] min-h-[26px] px-1 rounded-full text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] hover:text-[var(--md-on-surface)] font-mono-tabular cursor-pointer"
+                        >
+                          −
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLyricShiftSec(0)}
+                          title="Timing-Versatz zurücksetzen"
+                          className={`min-h-[26px] px-1.5 rounded-full font-mono-tabular text-[11px] font-medium cursor-pointer ${
+                            lyricShiftSec !== 0
+                              ? 'text-[var(--md-primary-text)]'
+                              : 'text-[var(--md-on-surface-variant)]'
+                          }`}
+                        >
+                          {formattedLyricShift}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => adjustLyricShift(0.25)}
+                          title="Songtext 0,25 s später"
+                          aria-label="Songtext 0,25 Sekunden später"
+                          className="min-w-[26px] min-h-[26px] px-1 rounded-full text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container-high)] hover:text-[var(--md-on-surface)] font-mono-tabular cursor-pointer"
+                        >
+                          +
+                        </button>
+                      </div>
+                    )}
                     {parsedLyrics.isSynced && autoScrollPaused && activeLyricIdx >= 0 && (
                       <button
                         type="button"
@@ -714,9 +895,11 @@ export const NowPlayingSheet: React.FC<NowPlayingSheetProps> = ({
                         const isActive = parsedLyrics.isSynced && idx === activeLyricIdx;
                         const isPast = parsedLyrics.isSynced && activeLyricIdx >= 0 && idx < activeLyricIdx;
                         const clickable = line.timeSec !== null;
+                        const displayTime =
+                          line.timeSec !== null ? Math.max(0, line.timeSec + lyricShiftSec) : null;
                         return (
                           <button
-                            key={`${idx}-${line.text}`}
+                            key={`${idx}-${line.timeSec ?? 'plain'}-${line.text}`}
                             ref={(el) => {
                               if (el) lineRefs.current.set(idx, el);
                               else lineRefs.current.delete(idx);
@@ -724,27 +907,53 @@ export const NowPlayingSheet: React.FC<NowPlayingSheetProps> = ({
                             type="button"
                             disabled={!clickable}
                             onClick={() => {
-                              if (line.timeSec !== null) {
+                              if (displayTime !== null) {
                                 resumeAutoScroll();
-                                onSeek(line.timeSec);
+                                onSeek(displayTime);
                               }
                             }}
-                            className={`w-full text-left px-3 py-2 rounded-2xl transition-all duration-300 ${
+                            className={`w-full text-left px-3 py-2 rounded-2xl transition-all duration-300 flex items-baseline gap-3 ${
                               clickable ? 'cursor-pointer hover:bg-[var(--md-surface-container)]' : 'cursor-default'
                             } ${
-                              isActive
-                                ? 'bg-[var(--md-primary-container)]/75 text-[var(--md-on-surface)] font-display text-lg sm:text-xl font-semibold'
-                                : isPast
-                                  ? 'text-[var(--md-on-surface-variant)] opacity-60 text-base sm:text-lg'
-                                  : 'text-[var(--md-on-surface-variant)] text-base sm:text-lg'
+                              line.isInstrumental
+                                ? isActive
+                                  ? 'bg-[var(--md-surface-container)]/70 text-[var(--md-primary-text)] text-base font-medium'
+                                  : 'text-[var(--md-on-surface-variant)] opacity-45 text-sm'
+                                : isActive
+                                  ? 'bg-[var(--md-primary-container)]/75 text-[var(--md-on-surface)] font-display text-lg sm:text-xl font-semibold'
+                                  : isPast
+                                    ? 'text-[var(--md-on-surface-variant)] opacity-60 text-base sm:text-lg'
+                                    : 'text-[var(--md-on-surface-variant)] text-base sm:text-lg'
                             }`}
                           >
-                            {line.timeSec !== null && (
-                              <span className="font-mono-tabular text-xs opacity-60 mr-3">
-                                {formatDuration(line.timeSec)}
+                            {displayTime !== null && (
+                              <span className="font-mono-tabular text-xs opacity-60 shrink-0 w-10">
+                                {formatDuration(displayTime)}
                               </span>
                             )}
-                            <span>{line.text}</span>
+                            <span className="min-w-0 flex-1 whitespace-pre-wrap break-words leading-snug">
+                              {line.isInstrumental ? (
+                                <span className="tracking-widest" aria-label="Instrumentalpause">
+                                  ♪ · · ·
+                                </span>
+                              ) : (
+                                <>
+                                  {renderLyricPrimaryText(line, isActive)}
+                                  {line.secondaryTexts && line.secondaryTexts.length > 0 && (
+                                    <span className="block mt-0.5 space-y-0.5">
+                                      {line.secondaryTexts.map((sub, subIdx) => (
+                                        <span
+                                          key={subIdx}
+                                          className="block text-xs sm:text-sm font-sans font-normal opacity-80"
+                                        >
+                                          {sub}
+                                        </span>
+                                      ))}
+                                    </span>
+                                  )}
+                                </>
+                              )}
+                            </span>
                           </button>
                         );
                       })}

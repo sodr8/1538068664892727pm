@@ -29,6 +29,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   Shield,
   SlidersHorizontal,
   Trash2,
@@ -59,7 +60,7 @@ import {
   type ParsedAudioTags,
 } from '../utils/audioMetadata';
 import { formatDuration, formatLrcTimestamp } from '../utils/format';
-import { normalizeLyricsText, parseLyrics } from '../utils/lyrics';
+import { decodeLyricsBytes, normalizeLyricsText, parseLyrics } from '../utils/lyrics';
 import {
   countPendingSongRequests,
   getSongRequestStatusLabel,
@@ -67,7 +68,9 @@ import {
 } from '../utils/songRequests';
 import {
   buildDumpAudioCandidate,
+  buildDumpDuplicateSignature,
   buildDumpLrcCandidate,
+  findMatchingExistingSong,
   isSupportedAudioFile,
   isSupportedLyricsFile,
   matchDumpFiles,
@@ -106,7 +109,7 @@ function formatTransferBytes(bytes: number): string {
   return `${MB_FORMATTER.format(bytes / (1024 * 1024))} MB`;
 }
 
-type DumpItemStatus = 'queued' | 'uploading' | 'done' | 'error' | 'cancelled';
+type DumpItemStatus = 'queued' | 'uploading' | 'done' | 'skipped' | 'error' | 'cancelled';
 
 interface DumpQueueItem {
   id: string;
@@ -127,6 +130,8 @@ interface DumpQueueItem {
   totalBytes: number;
   percent: number;
   error?: string;
+  skippedReason?: string;
+  existingSongId?: string;
 }
 
 async function collectFilesFromDataTransfer(dt: DataTransfer): Promise<File[]> {
@@ -349,13 +354,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const dumpStats = useMemo(() => {
     const totalCount = dumpItems.length;
     const doneCount = dumpItems.filter((item) => item.status === 'done').length;
+    const skippedCount = dumpItems.filter((item) => item.status === 'skipped').length;
     const errorCount = dumpItems.filter((item) => item.status === 'error').length;
     const cancelledCount = dumpItems.filter((item) => item.status === 'cancelled').length;
     const queuedCount = dumpItems.filter((item) => item.status === 'queued').length;
+    const uploadTargetItems = dumpItems.filter((item) => item.status !== 'skipped');
+    const uploadTargetCount = uploadTargetItems.length;
     const activeIndex = dumpItems.findIndex((item) => item.status === 'uploading');
     const activeItem = activeIndex >= 0 ? dumpItems[activeIndex] : null;
-    const totalBatchBytes = dumpItems.reduce((sum, item) => sum + item.totalBytes, 0);
-    const loadedBatchBytes = dumpItems.reduce((sum, item) => {
+    const activeUploadIndex = uploadTargetItems.findIndex((item) => item.status === 'uploading');
+    const totalBatchBytes = uploadTargetItems.reduce((sum, item) => sum + item.totalBytes, 0);
+    const loadedBatchBytes = uploadTargetItems.reduce((sum, item) => {
       if (item.status === 'done') return sum + item.totalBytes;
       if (item.status === 'uploading') return sum + Math.min(item.totalBytes, item.loadedBytes);
       return sum;
@@ -363,16 +372,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const overallPercent =
       totalBatchBytes > 0
         ? Math.min(100, Math.round((loadedBatchBytes / totalBatchBytes) * 100))
-        : totalCount > 0 && doneCount === totalCount
+        : totalCount > 0 && doneCount + skippedCount === totalCount
           ? 100
           : 0;
     return {
       totalCount,
+      uploadTargetCount,
       doneCount,
+      skippedCount,
       errorCount,
       cancelledCount,
       queuedCount,
       activeIndex,
+      activeUploadIndex,
       activeItem,
       totalBatchBytes,
       loadedBatchBytes,
@@ -381,18 +393,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }, [dumpItems]);
 
   const runDumpBatch = async (itemsToRun: DumpQueueItem[]) => {
-    if (dumpRunningRef.current || itemsToRun.length === 0) return;
+    const queuedItems = itemsToRun.filter((item) => item.status === 'queued');
+    if (dumpRunningRef.current || queuedItems.length === 0) return;
     dumpRunningRef.current = true;
     dumpCancelRequestedRef.current = false;
     setDumpUploading(true);
     setBannerMessage(null);
 
+    const skippedInBatch = itemsToRun.filter((item) => item.status === 'skipped').length;
     let successCount = 0;
     let failCount = 0;
 
     try {
-      for (const queuedItem of itemsToRun) {
-        if (queuedItem.status !== 'queued') continue;
+      for (const queuedItem of queuedItems) {
         if (dumpCancelRequestedRef.current) {
           setDumpItems((prev) =>
             prev.map((it) => (it.status === 'queued' ? { ...it, status: 'cancelled' } : it))
@@ -502,13 +515,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
       }
 
-      if (successCount > 0 && !dumpCancelRequestedRef.current) {
+      if ((successCount > 0 || skippedInBatch > 0) && !dumpCancelRequestedRef.current) {
+        const skippedSuffix =
+          skippedInBatch > 0 ? ` (${skippedInBatch} bereits vorhandene ignoriert)` : '';
         setBannerMessage({
           type: failCount > 0 ? 'err' : 'ok',
           text:
             failCount > 0
-              ? `Dump-Upload: ${successCount} Titel hinzugefügt, ${failCount} fehlgeschlagen.`
-              : `Dump-Upload abgeschlossen: ${successCount} Titel automatisch hinzugefügt.`,
+              ? `Dump-Upload: ${successCount} Titel hinzugefügt, ${failCount} fehlgeschlagen${skippedSuffix}.`
+              : `Dump-Upload abgeschlossen: ${successCount} Titel automatisch hinzugefügt${skippedSuffix}.`,
         });
       }
     } finally {
@@ -565,15 +580,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       const lrcCandidates = await Promise.all(
         lrcFiles.map(async (file, idx) => {
-          const text = await file.text().catch(() => '');
+          const text = await file
+            .arrayBuffer()
+            .then((buf) => decodeLyricsBytes(new Uint8Array(buf)))
+            .catch(() => '');
           return buildDumpLrcCandidate(`dump-l-${Date.now()}-${idx}`, file, text);
         })
       );
 
       const { matchedPairs, unmatchedLrcs } = matchDumpFiles(audioCandidates, lrcCandidates);
 
+      const batchSeenSignatures = new Set<string>();
       const newQueue: DumpQueueItem[] = matchedPairs.map((pair) => {
         const totalBytes = pair.audio.file.size + (pair.lrc?.file.size ?? 0);
+        const existingMatch = findMatchingExistingSong(
+          {
+            artist: pair.resolvedArtist,
+            title: pair.resolvedTitle,
+            durationSec: pair.audio.durationSec,
+          },
+          data.songs
+        );
+        const batchSig = buildDumpDuplicateSignature(pair.resolvedArtist, pair.resolvedTitle);
+        const isDuplicateInBatch = Boolean(batchSig && batchSeenSignatures.has(batchSig));
+        if (!existingMatch && batchSig && !isDuplicateInBatch) {
+          batchSeenSignatures.add(batchSig);
+        }
+
+        const isSkipped = Boolean(existingMatch || isDuplicateInBatch);
         return {
           id: pair.audio.id,
           audioFile: pair.audio.file,
@@ -587,11 +621,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           specLabel: pair.audio.specLabel,
           hasEmbeddedLyrics: pair.audio.hasEmbeddedLyrics,
           matchReason: pair.matchReason,
-          status: 'queued',
+          status: isSkipped ? 'skipped' : 'queued',
           phase: 'uploading',
           loadedBytes: 0,
           totalBytes,
-          percent: 0,
+          percent: isSkipped ? 100 : 0,
+          skippedReason: existingMatch
+            ? 'Bereits vorhanden'
+            : isDuplicateInBatch
+              ? 'Doppelt im Batch'
+              : undefined,
+          existingSongId: existingMatch?.id,
         };
       });
 
@@ -599,7 +639,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setDumpUnmatchedLrcs(unmatchedLrcs.map((l) => l.file.name));
       setDumpPreparing(false);
 
-      void runDumpBatch(newQueue);
+      const hasQueued = newQueue.some((item) => item.status === 'queued');
+      if (hasQueued) {
+        void runDumpBatch(newQueue);
+      } else if (newQueue.length > 0) {
+        setBannerMessage({
+          type: 'ok',
+          text: `Dump-Upload: Alle ${newQueue.length} Titel sind bereits vorhanden und wurden ignoriert.`,
+        });
+      }
     } catch (err) {
       setDumpPreparing(false);
       setDumpErrorNotice(
@@ -619,6 +667,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             loadedBytes: 0,
             percent: 0,
             error: undefined,
+          }
+        : item
+    );
+    setDumpItems(nextQueue);
+    void runDumpBatch(nextQueue);
+  };
+
+  const forceUploadSkippedDumpItem = (itemId: string) => {
+    if (dumpRunningRef.current || dumpPreparing) return;
+    const nextQueue = dumpItems.map((item) =>
+      item.id === itemId && item.status === 'skipped'
+        ? {
+            ...item,
+            status: 'queued' as const,
+            phase: 'uploading' as const,
+            loadedBytes: 0,
+            percent: 0,
+            skippedReason: undefined,
+            existingSongId: undefined,
           }
         : item
     );
@@ -715,13 +782,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!file) return;
 
     try {
-      const rawText = await file.text();
+      const rawText = decodeLyricsBytes(new Uint8Array(await file.arrayBuffer()));
       const normalized = normalizeLyricsText(rawText).trim();
       setUploadLyrics(normalized);
       const parsed = parseLyrics(normalized);
       setUploadLrcStatus(
         parsed.lines.length > 0
-          ? `${parsed.isSynced ? 'Zeitsynchron' : 'Text'} · ${parsed.lines.length} Zeilen geladen`
+          ? `${parsed.isEnhanced ? 'Zeitsynchron (A2 Wort-Sync)' : parsed.isSynced ? 'Zeitsynchron' : 'Text'} · ${parsed.lines.length} Zeilen geladen`
           : 'Datei ist leer'
       );
     } catch {
@@ -863,22 +930,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [libDescDraft, setLibDescDraft] = useState('');
   const [libVisibilityDraft, setLibVisibilityDraft] = useState<'all' | 'restricted'>('all');
   const [libAllowedUserIdsDraft, setLibAllowedUserIdsDraft] = useState<string[]>([]);
-  const [libAddSongId, setLibAddSongId] = useState('');
+  const [librarySongSearch, setLibrarySongSearch] = useState('');
+  const [librarySongFilter, setLibrarySongFilter] = useState<'all' | 'in-library' | 'available'>('all');
+  const [defaultStorageSearch, setDefaultStorageSearch] = useState('');
+  const [libraryBatchBusy, setLibraryBatchBusy] = useState(false);
 
   useEffect(() => {
+    setLibrarySongSearch('');
+    setDefaultStorageSearch('');
     if (activeLibrary) {
       setLibNameDraft(activeLibrary.name);
       setLibDescDraft(activeLibrary.description);
       setLibVisibilityDraft(activeLibrary.visibility);
       setLibAllowedUserIdsDraft(activeLibrary.allowedUserIds);
-      setLibAddSongId('');
     }
-  }, [activeLibrary]);
+  }, [activeLibrary, selectedLibraryId]);
 
   const defaultStorageSongs = useMemo(
     () => data.songs.filter((s) => !s.libraryIds || s.libraryIds.length === 0),
     [data.songs]
   );
+
+  const filteredDefaultStorageSongs = useMemo(() => {
+    const q = defaultStorageSearch.trim().toLowerCase();
+    if (!q) return defaultStorageSongs;
+    return defaultStorageSongs.filter((song) => {
+      const albTitle = albumById.get(song.albumId)?.title.toLowerCase() ?? '';
+      return (
+        song.title.toLowerCase().includes(q) ||
+        song.artist.toLowerCase().includes(q) ||
+        albTitle.includes(q) ||
+        (song.audioFormat || '').toLowerCase().includes(q)
+      );
+    });
+  }, [albumById, defaultStorageSearch, defaultStorageSongs]);
 
   const activeLibrarySongs = useMemo(() => {
     if (!activeLibrary) return [];
@@ -889,6 +974,48 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!activeLibrary) return [];
     return data.songs.filter((s) => !s.libraryIds?.includes(activeLibrary.id));
   }, [activeLibrary, data.songs]);
+
+  const filteredLibraryCatalogSongs = useMemo(() => {
+    if (!activeLibrary) return [];
+    const q = librarySongSearch.trim().toLowerCase();
+    const base =
+      librarySongFilter === 'in-library'
+        ? activeLibrarySongs
+        : librarySongFilter === 'available'
+          ? availableSongsForActiveLibrary
+          : data.songs;
+
+    const matched = q
+      ? base.filter((song) => {
+          const albTitle = albumById.get(song.albumId)?.title.toLowerCase() ?? '';
+          return (
+            song.title.toLowerCase().includes(q) ||
+            song.artist.toLowerCase().includes(q) ||
+            albTitle.includes(q) ||
+            (song.audioFormat || '').toLowerCase().includes(q)
+          );
+        })
+      : base;
+
+    if (librarySongFilter === 'all' && !q) {
+      // Show already-assigned songs first when browsing without a query
+      return [...matched].sort((a, b) => {
+        const aIn = a.libraryIds?.includes(activeLibrary.id) ? 0 : 1;
+        const bIn = b.libraryIds?.includes(activeLibrary.id) ? 0 : 1;
+        if (aIn !== bIn) return aIn - bIn;
+        return a.title.localeCompare(b.title, 'de');
+      });
+    }
+    return matched;
+  }, [
+    activeLibrary,
+    activeLibrarySongs,
+    albumById,
+    availableSongsForActiveLibrary,
+    data.songs,
+    librarySongFilter,
+    librarySongSearch,
+  ]);
 
   const handleCreateLibrary = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -948,13 +1075,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       const res = await api.updateMusicLibrary(activeLibrary.id, { addSongId: songId });
       onDataUpdated(res.bootstrap);
-      setLibAddSongId('');
       setBannerMessage({ type: 'ok', text: `Titel zur Sammlung „${activeLibrary.name}“ hinzugefügt.` });
     } catch (err) {
       setBannerMessage({
         type: 'err',
         text: err instanceof Error ? err.message : 'Titel konnte nicht hinzugefügt werden.',
       });
+    }
+  };
+
+  const handleBatchAddFilteredToActiveLibrary = async (songsToAdd: Song[]) => {
+    if (!activeLibrary || songsToAdd.length === 0 || libraryBatchBusy) return;
+    setLibraryBatchBusy(true);
+    try {
+      const mergedIds = Array.from(
+        new Set([...activeLibrarySongs.map((s) => s.id), ...songsToAdd.map((s) => s.id)])
+      );
+      const res = await api.updateMusicLibrary(activeLibrary.id, { songIds: mergedIds });
+      onDataUpdated(res.bootstrap);
+      setBannerMessage({
+        type: 'ok',
+        text: `${songsToAdd.length} Titel zur Sammlung „${activeLibrary.name}“ hinzugefügt.`,
+      });
+    } catch (err) {
+      setBannerMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Titel konnten nicht hinzugefügt werden.',
+      });
+    } finally {
+      setLibraryBatchBusy(false);
     }
   };
 
@@ -1107,7 +1256,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleUploadLrcForActiveSong = async (file: File | null) => {
     if (!file || !activeLyricsSong) return;
     try {
-      const text = normalizeLyricsText(await file.text()).trim();
+      const text = normalizeLyricsText(decodeLyricsBytes(new Uint8Array(await file.arrayBuffer()))).trim();
       setLyricsDraft(text);
       const res = await api.uploadSongLyricsFile(activeLyricsSong.id, file);
       onDataUpdated(res.bootstrap);
@@ -2036,51 +2185,74 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         Aktuell sind keine Titel im Hauptspeicher (Standard) — entweder gibt es noch keine Uploads oder alle Titel sind speziellen Sammlungen zugeordnet.
                       </p>
                     ) : (
-                      <div className="divide-y divide-[var(--md-outline)] border border-[var(--md-outline)] rounded-xl">
-                        {defaultStorageSongs.map((song) => {
-                          const alb = albumById.get(song.albumId);
-                          return (
-                            <div
-                              key={song.id}
-                              className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm"
-                            >
-                              <div className="flex items-center gap-3 min-w-0">
-                                <ArtworkCover
-                                  src={song.coverUrl || alb?.coverUrl}
-                                  alt={song.title}
-                                  accentHue={alb?.accentHue}
-                                  size="xs"
-                                />
-                                <div className="min-w-0">
-                                  <p className="font-medium text-[var(--md-on-surface)] truncate">
-                                    {song.title}
-                                  </p>
-                                  <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
-                                    {song.artist}
-                                    {alb ? ` · ${alb.title}` : ''}
-                                  </p>
+                      <div className="space-y-3">
+                        <div className="relative">
+                          <Search
+                            className="w-4 h-4 text-[var(--md-on-surface-variant)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                            aria-hidden="true"
+                          />
+                          <input
+                            type="search"
+                            value={defaultStorageSearch}
+                            onChange={(e) => setDefaultStorageSearch(e.target.value)}
+                            placeholder="Im Hauptspeicher nach Titel, Interpret, Album oder Format suchen..."
+                            aria-label="Titel im Hauptspeicher suchen"
+                            className="w-full min-h-[42px] pl-10 pr-4 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
+                          />
+                        </div>
+
+                        {filteredDefaultStorageSongs.length === 0 ? (
+                          <p className="text-sm text-[var(--md-on-surface-variant)] py-6 text-center rounded-xl bg-[var(--md-surface-container-low)]">
+                            Keine passenden Titel für „{defaultStorageSearch}“ im Hauptspeicher gefunden.
+                          </p>
+                        ) : (
+                          <div className="divide-y divide-[var(--md-outline)] border border-[var(--md-outline)] rounded-xl max-h-[420px] overflow-y-auto spotify-scroll">
+                            {filteredDefaultStorageSongs.map((song) => {
+                              const alb = albumById.get(song.albumId);
+                              return (
+                                <div
+                                  key={song.id}
+                                  className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm"
+                                >
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <ArtworkCover
+                                      src={song.coverUrl || alb?.coverUrl}
+                                      alt={song.title}
+                                      accentHue={alb?.accentHue}
+                                      size="xs"
+                                    />
+                                    <div className="min-w-0">
+                                      <p className="font-medium text-[var(--md-on-surface)] truncate">
+                                        {song.title}
+                                      </p>
+                                      <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
+                                        {song.artist}
+                                        {alb ? ` · ${alb.title}` : ''}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditSong(song)}
+                                      className="min-h-[34px] px-3 rounded-lg bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container)] text-xs font-medium cursor-pointer"
+                                    >
+                                      Zuordnen
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => onPlaySong(song, filteredDefaultStorageSongs)}
+                                      aria-label={`Abspielen: ${song.title}`}
+                                      className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)] cursor-pointer"
+                                    >
+                                      <Play className="w-4 h-4 fill-current" />
+                                    </button>
+                                  </div>
                                 </div>
-                              </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => openEditSong(song)}
-                                  className="min-h-[34px] px-3 rounded-lg bg-[var(--md-surface-container-low)] hover:bg-[var(--md-surface-container)] text-xs font-medium"
-                                >
-                                  Zuordnen
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onPlaySong(song, defaultStorageSongs)}
-                                  aria-label={`Abspielen: ${song.title}`}
-                                  className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)]"
-                                >
-                                  <Play className="w-4 h-4 fill-current" />
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2215,50 +2387,106 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <div className="space-y-3">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                         <h3 className="text-xs font-semibold text-[var(--md-on-surface-variant)]">
-                          Enthaltene Titel ({activeLibrarySongs.length}) — Mehrfachzuordnung möglich
+                          Titel verwalten &amp; suchen ({activeLibrarySongs.length} in dieser Sammlung · Mehrfachzuordnung möglich)
                         </h3>
                       </div>
 
-                      {availableSongsForActiveLibrary.length > 0 && (
-                        <div className="flex flex-col sm:flex-row gap-2">
-                          <select
-                            value={libAddSongId}
-                            onChange={(e) => setLibAddSongId(e.target.value)}
-                            aria-label="Titel zu dieser Sammlung hinzufügen"
-                            className="flex-1 min-h-[42px] px-3.5 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm"
-                          >
-                            <option value="">Bestehenden Titel hinzufügen...</option>
-                            {availableSongsForActiveLibrary.map((song) => (
-                              <option key={song.id} value={song.id}>
-                                {song.title} — {song.artist}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            disabled={!libAddSongId}
-                            onClick={() => void handleAddSongToActiveLibrary(libAddSongId)}
-                            className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 rounded-xl bg-[var(--md-on-surface)] text-[var(--md-canvas)] text-xs sm:text-sm font-medium disabled:opacity-40 whitespace-nowrap"
-                          >
-                            <Plus className="w-4 h-4" />
-                            <span>Hinzufügen</span>
-                          </button>
+                      <div className="flex flex-col md:flex-row gap-2.5">
+                        <div className="relative flex-1">
+                          <Search
+                            className="w-4 h-4 text-[var(--md-on-surface-variant)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                            aria-hidden="true"
+                          />
+                          <input
+                            type="search"
+                            value={librarySongSearch}
+                            onChange={(e) => setLibrarySongSearch(e.target.value)}
+                            placeholder="Titel, Interpret, Album oder Format suchen..."
+                            aria-label="Titel für Musiksammlung suchen"
+                            className="w-full min-h-[42px] pl-10 pr-4 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-sm text-[var(--md-on-surface)] focus:outline-none focus:border-[var(--md-primary)]"
+                          />
                         </div>
-                      )}
 
-                      {activeLibrarySongs.length === 0 ? (
+                        <div className="flex items-center gap-1 p-1 bg-[var(--md-surface-container)] rounded-xl self-start shrink-0">
+                          {(
+                            [
+                              { id: 'all', label: `Alle (${data.songs.length})` },
+                              { id: 'in-library', label: `In Sammlung (${activeLibrarySongs.length})` },
+                              { id: 'available', label: `Verfügbar (${availableSongsForActiveLibrary.length})` },
+                            ] as const
+                          ).map((tab) => (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => setLibrarySongFilter(tab.id)}
+                              className={`min-h-[34px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                                librarySongFilter === tab.id
+                                  ? 'bg-[var(--md-on-surface)] text-[var(--md-canvas)] shadow-sm'
+                                  : 'text-[var(--md-on-surface-variant)] hover:text-[var(--md-on-surface)]'
+                              }`}
+                            >
+                              {tab.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {(() => {
+                        const addableFiltered = filteredLibraryCatalogSongs.filter(
+                          (s) => !s.libraryIds?.includes(activeLibrary.id)
+                        );
+                        if (!librarySongSearch.trim() || addableFiltered.length === 0) return null;
+                        return (
+                          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] text-xs">
+                            <span className="text-[var(--md-on-surface-variant)]">
+                              <strong className="font-mono-tabular text-[var(--md-on-surface)]">
+                                {filteredLibraryCatalogSongs.length}
+                              </strong>{' '}
+                              Treffer für „{librarySongSearch.trim()}“ ({addableFiltered.length} noch nicht in dieser Sammlung)
+                            </span>
+                            <button
+                              type="button"
+                              disabled={libraryBatchBusy}
+                              onClick={() => void handleBatchAddFilteredToActiveLibrary(addableFiltered)}
+                              className="inline-flex items-center gap-1.5 min-h-[32px] px-3 rounded-lg bg-[var(--md-primary)] text-white font-medium hover:opacity-92 disabled:opacity-50 cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>
+                                {libraryBatchBusy
+                                  ? 'Fügt hinzu...'
+                                  : `Alle ${addableFiltered.length} hinzufügen`}
+                              </span>
+                            </button>
+                          </div>
+                        );
+                      })()}
+
+                      {data.songs.length === 0 ? (
                         <p className="text-sm text-[var(--md-on-surface-variant)] py-6 text-center rounded-xl bg-[var(--md-surface-container-low)]">
-                          Noch keine Titel in dieser Sammlung. Wähle oben einen bestehenden Titel aus oder lade im Upload-Dialog direkt in diese Sammlung hoch.
+                          Noch keine Titel im Katalog vorhanden. Lade zuerst Songs hoch.
+                        </p>
+                      ) : filteredLibraryCatalogSongs.length === 0 ? (
+                        <p className="text-sm text-[var(--md-on-surface-variant)] py-6 text-center rounded-xl bg-[var(--md-surface-container-low)]">
+                          {librarySongSearch.trim()
+                            ? `Keine passenden Titel für „${librarySongSearch.trim()}“ gefunden.`
+                            : librarySongFilter === 'in-library'
+                              ? 'Noch keine Titel in dieser Sammlung. Nutze die Titelsuche oder wechsle auf „Alle“ / „Verfügbar“.'
+                              : 'Alle Katalogtitel sind bereits in dieser Sammlung enthalten.'}
                         </p>
                       ) : (
-                        <div className="divide-y divide-[var(--md-outline)] border border-[var(--md-outline)] rounded-xl">
-                          {activeLibrarySongs.map((song) => {
+                        <div className="divide-y divide-[var(--md-outline)] border border-[var(--md-outline)] rounded-xl max-h-[420px] overflow-y-auto spotify-scroll">
+                          {filteredLibraryCatalogSongs.map((song) => {
                             const alb = albumById.get(song.albumId);
-                            const otherLibCount = (song.libraryIds ?? []).filter((id) => id !== activeLibrary.id).length;
+                            const isAssigned = Boolean(song.libraryIds?.includes(activeLibrary.id));
+                            const otherLibCount = (song.libraryIds ?? []).filter(
+                              (id) => id !== activeLibrary.id
+                            ).length;
                             return (
                               <div
                                 key={song.id}
-                                className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm"
+                                className={`flex items-center justify-between gap-3 px-4 py-2.5 text-sm transition-colors ${
+                                  isAssigned ? 'bg-[var(--md-primary-container)]/20' : ''
+                                }`}
                               >
                                 <div className="flex items-center gap-3 min-w-0">
                                   <ArtworkCover
@@ -2273,26 +2501,39 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                     </p>
                                     <p className="text-xs text-[var(--md-on-surface-variant)] truncate">
                                       {song.artist}
-                                      {otherLibCount > 0 ? ` · +${otherLibCount} weitere Sammlung(en)` : ''}
+                                      {alb ? ` · ${alb.title}` : ''}
+                                      {otherLibCount > 0 ? ` · +${otherLibCount} weitere` : ''}
                                     </p>
                                   </div>
                                 </div>
                                 <div className="flex items-center gap-1.5 shrink-0">
                                   <button
                                     type="button"
-                                    onClick={() => onPlaySong(song, activeLibrarySongs)}
+                                    onClick={() => onPlaySong(song, filteredLibraryCatalogSongs)}
                                     aria-label={`Abspielen: ${song.title}`}
-                                    className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)]"
+                                    className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-[var(--md-on-surface-variant)] hover:bg-[var(--md-surface-container)] cursor-pointer"
                                   >
                                     <Play className="w-4 h-4 fill-current" />
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleRemoveSongFromActiveLibrary(song.id)}
-                                    className="min-h-[34px] px-3 rounded-lg bg-[var(--md-surface-container-low)] hover:bg-red-500/10 hover:text-red-600 text-xs font-medium"
-                                  >
-                                    Entfernen
-                                  </button>
+                                  {isAssigned ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleRemoveSongFromActiveLibrary(song.id)}
+                                      className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg bg-[var(--md-surface-container-low)] hover:bg-red-500/10 hover:text-red-600 text-xs font-medium cursor-pointer"
+                                    >
+                                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                      <span>Entfernen</span>
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleAddSongToActiveLibrary(song.id)}
+                                      className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg bg-[var(--md-on-surface)] text-[var(--md-canvas)] hover:opacity-90 text-xs font-medium cursor-pointer"
+                                    >
+                                      <Plus className="w-3.5 h-3.5" />
+                                      <span>Hinzufügen</span>
+                                    </button>
+                                  )}
                                 </div>
                               </div>
                             );
@@ -2860,7 +3101,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                     <div className="space-y-1.5">
                       <p className="text-xs font-medium text-[var(--md-on-surface-variant)]">
-                        Geparste Vorschau ({parsedDraftPreview.isSynced ? 'Zeitsynchron' : 'Statisch'})
+                        Geparste Vorschau (
+                        {parsedDraftPreview.isEnhanced
+                          ? 'Zeitsynchron · A2 Wort-Sync'
+                          : parsedDraftPreview.isSynced
+                            ? 'Zeitsynchron'
+                            : 'Statisch'}
+                        {parsedDraftPreview.offsetMs !== 0
+                          ? ` · Offset ${parsedDraftPreview.offsetMs > 0 ? '+' : ''}${parsedDraftPreview.offsetMs} ms`
+                          : ''}
+                        )
                       </p>
                       <div className="h-[290px] overflow-y-auto p-4 rounded-xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline)] space-y-2">
                         {parsedDraftPreview.lines.length === 0 ? (
@@ -2869,14 +3119,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           </p>
                         ) : (
                           parsedDraftPreview.lines.map((line, i) => (
-                            <p key={i} className="text-sm text-[var(--md-on-surface)]">
+                            <div key={i} className="text-sm text-[var(--md-on-surface)] flex items-baseline gap-2.5">
                               {line.timeSec !== null && (
-                                <span className="font-mono-tabular text-xs text-[var(--md-primary-text)] mr-2.5">
+                                <span className="font-mono-tabular text-xs text-[var(--md-primary-text)] shrink-0">
                                   {formatDuration(line.timeSec)}
                                 </span>
                               )}
-                              <span>{line.text}</span>
-                            </p>
+                              <div className="min-w-0 flex-1 break-words">
+                                {line.isInstrumental ? (
+                                  <span className="text-xs text-[var(--md-on-surface-variant)] tracking-widest">
+                                    ♪ · · · (Instrumental)
+                                  </span>
+                                ) : (
+                                  <>
+                                    <p>{line.text}</p>
+                                    {line.secondaryTexts?.map((sub, subIdx) => (
+                                      <p key={subIdx} className="text-xs text-[var(--md-on-surface-variant)]">
+                                        {sub}
+                                      </p>
+                                    ))}
+                                  </>
+                                )}
+                              </div>
+                            </div>
                           ))
                         )}
                       </div>
@@ -4002,7 +4267,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   Dump-Upload
                 </h2>
                 <p className="text-xs text-[var(--md-on-surface-variant)] mt-0.5">
-                  Audiodateien (.flac, .mp3, .wav, .ogg, .opus, .m4a) und passende .lrc-Dateien hineinziehen — Zuordnung nach Artist – Title und Upload starten automatisch.
+                  Audiodateien (.flac, .mp3, .wav, .ogg, .opus, .m4a) und passende .lrc-Dateien hineinziehen — Zuordnung nach Artist – Title startet automatisch, bereits vorhandene Titel werden ignoriert.
                 </p>
               </div>
               <button
@@ -4111,11 +4376,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <FolderUp className="w-7 h-7 mx-auto text-[var(--md-primary-text)] mb-2" />
               <p className="text-sm font-medium text-[var(--md-on-surface)]">
                 {dumpPreparing
-                  ? 'Analysiere Audiodateien & ordne .lrc-Dateien zu...'
+                  ? 'Analysiere Audiodateien, prüfe Duplikate & ordne .lrc-Dateien zu...'
                   : 'Dateien oder Ordner hierher ziehen, oder klicken zum Auswählen'}
               </p>
               <p className="text-xs text-[var(--md-on-surface-variant)] mt-1">
-                Unterstützt z. B. „Interpret - Titel.flac“ + „Interpret - Titel.lrc“ sowie eingebettete Tags &amp; Cover.
+                Unterstützt z. B. „Interpret - Titel.flac“ + „Interpret - Titel.lrc“ sowie eingebettete Tags &amp; Cover. Bereits hochgeladene Titel werden übersprungen.
               </p>
               <input
                 id="dump-files-input"
@@ -4162,10 +4427,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {dumpPreparing
                         ? 'Dateien werden eingelesen & zugeordnet...'
                         : dumpUploading && dumpStats.activeItem
-                          ? `Titel ${dumpStats.activeIndex + 1} von ${dumpStats.totalCount}: ${dumpStats.activeItem.artist} – ${dumpStats.activeItem.title}`
-                          : dumpStats.cancelledCount > 0 && dumpStats.doneCount < dumpStats.totalCount
-                            ? `Upload abgebrochen (${dumpStats.doneCount} von ${dumpStats.totalCount} hinzugefügt)`
-                            : `${dumpStats.doneCount} von ${dumpStats.totalCount} Titeln hinzugefügt`}
+                          ? `Titel ${dumpStats.activeUploadIndex + 1} von ${dumpStats.uploadTargetCount}: ${dumpStats.activeItem.artist} – ${dumpStats.activeItem.title}`
+                          : dumpStats.uploadTargetCount === 0 && dumpStats.skippedCount > 0
+                            ? `Alle ${dumpStats.skippedCount} Titel bereits vorhanden – ignoriert`
+                            : dumpStats.cancelledCount > 0 && dumpStats.doneCount < dumpStats.uploadTargetCount
+                              ? `Upload abgebrochen (${dumpStats.doneCount} von ${dumpStats.uploadTargetCount} hinzugefügt)`
+                              : `${dumpStats.doneCount} von ${dumpStats.uploadTargetCount} neuen Titeln hinzugefügt`}
                     </span>
                   </div>
                   <span className="font-mono-tabular text-xs font-semibold text-[var(--md-primary-text)] shrink-0">
@@ -4196,10 +4463,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <span>
                     {dumpStats.totalBatchBytes > 0
                       ? `${formatTransferBytes(dumpStats.loadedBatchBytes)} / ${formatTransferBytes(dumpStats.totalBatchBytes)}`
-                      : 'Bereit'}
+                      : dumpStats.skippedCount > 0
+                        ? 'Kein Upload erforderlich'
+                        : 'Bereit'}
                   </span>
                   <span>
                     {dumpStats.doneCount} fertig
+                    {dumpStats.skippedCount > 0 ? ` · ${dumpStats.skippedCount} ignoriert` : ''}
                     {dumpStats.queuedCount > 0 ? ` · ${dumpStats.queuedCount} wartend` : ''}
                     {dumpStats.errorCount > 0 ? ` · ${dumpStats.errorCount} fehlerhaft` : ''}
                   </span>
@@ -4212,7 +4482,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="overflow-hidden rounded-2xl border border-[var(--md-outline)] bg-[var(--md-surface-container-low)]">
                 <div className="divide-y divide-[var(--md-outline)] max-h-[300px] overflow-y-auto">
                   {dumpItems.map((item, idx) => (
-                    <div key={item.id} className="px-4 py-3 space-y-1.5">
+                    <div
+                      key={item.id}
+                      className={`px-4 py-3 space-y-1.5 ${
+                        item.status === 'skipped' ? 'opacity-70' : ''
+                      }`}
+                    >
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
                           <span className="font-mono-tabular text-xs text-[var(--md-on-surface-variant)] w-5 shrink-0">
@@ -4244,7 +4519,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           </div>
                         </div>
 
-                        <div className="shrink-0 text-right font-mono-tabular text-xs">
+                        <div className="shrink-0 text-right font-mono-tabular text-xs flex items-center gap-2">
                           {item.status === 'queued' && (
                             <span className="text-[var(--md-on-surface-variant)]">Wartend</span>
                           )}
@@ -4263,6 +4538,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               <span>Hinzugefügt</span>
                             </span>
+                          )}
+                          {item.status === 'skipped' && (
+                            <div className="flex items-center gap-2 font-sans">
+                              <span className="text-[var(--md-on-surface-variant)] font-medium">
+                                {item.skippedReason || 'Bereits vorhanden'} · Ignoriert
+                              </span>
+                              {!dumpUploading && !dumpPreparing && (
+                                <button
+                                  type="button"
+                                  onClick={() => forceUploadSkippedDumpItem(item.id)}
+                                  className="px-2 py-1 rounded-md bg-[var(--md-surface)] border border-[var(--md-outline)] text-[11px] font-medium text-[var(--md-on-surface)] hover:bg-[var(--md-surface-container)] cursor-pointer"
+                                >
+                                  Trotzdem
+                                </button>
+                              )}
+                            </div>
                           )}
                           {item.status === 'error' && (
                             <span className="inline-flex items-center gap-1.5 text-red-600 dark:text-red-400 font-medium">
